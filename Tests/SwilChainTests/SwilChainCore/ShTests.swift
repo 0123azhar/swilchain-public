@@ -1,0 +1,107 @@
+// Sh.run: exit status, both pipes drained, timeout, cancellation, large output, child reaped on return.
+@_spi(Internal) import SwilChainCore
+import Foundation
+import XCTest
+
+final class ShTests: Base {
+    func testExitStatusAndBothStreams() {
+        let r = Sh.run(["/bin/sh", "-c", "echo out; echo err >&2; exit 3"])
+        XCTAssertEqual(r.code, 3)
+        XCTAssertEqual(r.out, "out\n")
+        XCTAssertEqual(r.err, "err\n")
+        XCTAssertTrue(Sh.run(["/usr/bin/true"]).ok)
+        XCTAssertEqual(Sh.run(["no-such-binary-\(randomHex(4))"]).code, 127)
+    }
+
+    func testSignalledChildReportsNegativeSignal() {
+        XCTAssertEqual(Sh.run(["/bin/sh", "-c", "kill -9 $$"]).code, -9)
+    }
+
+    func testStdinReachesTheChild() {
+        XCTAssertEqual(Sh.run(["/bin/cat"], input: "hello").out, "hello")
+    }
+
+    func testLargeOutputOnBothPipesIsFullyDrained() {
+        // 4 MB on each stream at once: a reader that waits for exit first would deadlock on a full pipe.
+        let r = Sh.run(["/bin/sh", "-c", "head -c 4194304 /dev/zero | tr '\\0' a; head -c 4194304 /dev/zero | tr '\\0' b >&2"], timeout: 60)
+        XCTAssertEqual(r.code, 0)
+        XCTAssertEqual(r.out.utf8.count, 4_194_304)
+        XCTAssertEqual(r.err.utf8.count, 4_194_304)
+        XCTAssertTrue(r.out.utf8.allSatisfy { $0 == UInt8(ascii: "a") })
+    }
+
+    func testOutputWrittenJustBeforeExitIsKept() {
+        for i in 0..<20 {
+            let r = Sh.run(["/bin/sh", "-c", "printf 'line-\(i)'; printf 'tail' >&2"])
+            XCTAssertEqual(r.out, "line-\(i)")
+            XCTAssertEqual(r.err, "tail")
+        }
+    }
+
+    func testTimeoutAppliesWhileTheChildIgnoresLargeInput() {
+        let start = now()                                         // > 64 KB pipe buffer, child never reads stdin
+        let r = Sh.run(["/bin/sleep", "20"], input: String(repeating: "x", count: 300_000), timeout: 1)
+        XCTAssertEqual(r.code, 124)
+        XCTAssertLessThan(now() - start, 10)
+    }
+
+    func testTimeoutKillsChildren() {
+        let t = Date()
+        let r = Sh.run(["/bin/sh", "-c", "sleep 30 & sleep 30; wait"], timeout: 1)
+        XCTAssertEqual(r.code, 124)
+        XCTAssertLessThan(Date().timeIntervalSince(t), 5)                              // the orphaned sleep did not hold the pipe open
+    }
+
+    /// A thread that never exits (the app's Worker) has no autorelease pool; Sh.run must not leave pipes open there.
+    func testShRunDoesNotLeakPipesOnLongLivedThread() {
+        func openFDs() -> Int { (0..<4096).filter { fcntl(Int32($0), F_GETFD) != -1 }.count }
+        var before = 0, after = 0
+        let done = DispatchSemaphore(value: 0), finish = DispatchSemaphore(value: 0)
+        let t = Thread {
+            _ = Sh.run(["/bin/echo", "warm"])
+            before = openFDs()
+            for _ in 0..<40 { _ = Sh.run(["/bin/echo", "x"]); _ = Sh.run(["/bin/cat"], input: "y") }
+            after = openFDs()   // read while the thread is still alive, so thread exit cannot hide a leak
+            done.signal()
+            finish.wait()
+        }
+        t.start()
+        done.wait()
+        finish.signal()
+        XCTAssertLessThan(after - before, 10, "Sh.run leaked \(after - before) file descriptors over 80 runs")
+    }
+
+    func testTimeoutKillsTheChildAndReturns124() {
+        let t = Date()
+        let r = Sh.run(["/bin/sleep", "30"], timeout: 0.5)
+        XCTAssertEqual(r.code, 124)
+        XCTAssertLessThan(Date().timeIntervalSince(t), 10)
+    }
+
+    func testCancellationKillsTheChild() {
+        let token = Sh.CancellationToken(), t = Date()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { token.cancel() }
+        let r = Sh.run(["/bin/sleep", "30"], cancellation: token)
+        XCTAssertNotEqual(r.code, 0)
+        XCTAssertLessThan(Date().timeIntervalSince(t), 10)
+        XCTAssertTrue(Sh.run(["/bin/echo", "x"], cancellation: Sh.CancellationToken()).ok)
+    }
+
+    func testChildIsReapedWhenRunReturns() throws {
+        // A zombie still answers kill(pid, 0); a reaped pid does not.
+        for _ in 0..<10 {
+            let r = Sh.run(["/bin/sh", "-c", "echo $$"])
+            let pid = try XCTUnwrap(Int32(r.out.trimmingCharacters(in: .whitespacesAndNewlines)))
+            XCTAssertEqual(kill(pid, 0), -1, "pid \(pid) is still in the process table")
+            XCTAssertEqual(errno, ESRCH)
+        }
+    }
+
+    func testShortRunsDoNotPollForExit() {
+        // Waiting by polling cost ~60 ms per call; a termination signal costs a few. Generous bound so load cannot flake it.
+        _ = Sh.run(["/usr/bin/true"])
+        let t = Date()
+        for _ in 0..<25 { _ = Sh.run(["/usr/bin/true"]) }
+        XCTAssertLessThan(Date().timeIntervalSince(t), 1.25)
+    }
+}

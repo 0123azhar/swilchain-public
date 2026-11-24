@@ -1,0 +1,151 @@
+import Foundation
+@_spi(Internal) import SwilChainCore
+
+/// Per-request state. Both wire formats identify concurrent tool calls by index.
+struct CompletionFrames {
+    typealias Sink = AsyncThrowingStream<CompletionEvent, Error>.Continuation
+    struct Call {
+        var id = "", name = "", arguments = ""
+    }
+
+    let adapter: HTTPLLM
+    let request: CompletionRequest
+    var model: String
+    var text = ""
+    var calls = [Int: Call]()
+    var reason: StopReason?
+    var usage = Usage()
+    var counts: JSON = [:]
+    var refused = false
+
+    init(adapter: HTTPLLM, request: CompletionRequest) {
+        self.adapter = adapter
+        self.request = request
+        model = request.model ?? adapter.model
+    }
+
+    mutating func consume(_ payload: String, _ sink: Sink) throws -> Bool {
+        if adapter.api == .openAI && payload == "[DONE]" { try finish(sink); return true }
+        guard let frame = JSON.parse(payload), !frame.obj.isEmpty else { throw SwilError.transport("Malformed completion frame") }
+        guard frame["error"].isNull && frame["type"] != "error" else { throw SwilError.transport("Provider stream error") }
+        if adapter.api == .openAI {
+            if let value = frame["model"].str { model = value }
+            let choice = frame["choices"][0], delta = choice["delta"]
+            appendText(delta["content"], sink)
+            if let refusal = delta["refusal"].str { refused = true; appendText(J(refusal), sink) }
+            for call in delta["tool_calls"].arr {
+                try appendCall(call["index"], id: call["id"], name: call["function"]["name"],
+                               arguments: call["function"]["arguments"], sink)
+            }
+            setReason(choice["finish_reason"])
+            try updateUsage(frame["usage"], sink)
+        } else {
+            let block = frame["content_block"], delta = frame["delta"]
+            switch frame["type"].s {
+            case "message_start":
+                if let value = frame["message"]["model"].str { model = value }
+                try updateUsage(frame["message"]["usage"], sink)
+            case "content_block_start":
+                if block["type"] == "tool_use" {
+                    try appendCall(frame["index"], id: block["id"], name: block["name"],
+                                   arguments: block["input"].obj.isEmpty ? .null : J(block["input"].dump()), sink)
+                } else if block["type"] == "text" { appendText(block["text"], sink) }
+            case "content_block_delta":
+                if delta["type"] == "text_delta" { appendText(delta["text"], sink) }
+                if delta["type"] == "input_json_delta" {
+                    try appendCall(frame["index"], id: .null, name: .null, arguments: delta["partial_json"], sink)
+                }
+            case "message_delta":
+                setReason(delta["stop_reason"])
+                try updateUsage(frame["usage"], sink)
+            case "message_stop": try finish(sink); return true
+            default: break
+            }
+        }
+        return false
+    }
+
+    mutating func appendText(_ value: JSON, _ sink: Sink) {
+        guard let fragment = value.str, !fragment.isEmpty else { return }
+        text += fragment
+        sink.yield(.textDelta(fragment))
+    }
+
+    mutating func appendCall(_ index: JSON, id: JSON, name: JSON, arguments: JSON, _ sink: Sink) throws {
+        guard let i = index.optInt, i >= 0 else { throw SwilError.transport("Missing tool call index") }
+        var call = calls[i] ?? Call()
+        if let id = id.str { call.id = id }
+        guard !call.id.isEmpty else { throw SwilError.transport("Missing tool call ID") }
+        call.name += name.s
+        call.arguments += arguments.s
+        calls[i] = call
+        sink.yield(.toolCallDelta(id: call.id, name: name.str, argumentsFragment: arguments.s))
+    }
+
+    mutating func setReason(_ value: JSON) {
+        guard let raw = value.str else { return }
+        switch raw {
+        case "end_turn", "stop": reason = .endTurn
+        case "tool_use", "tool_calls": reason = .toolUse
+        case "length", "max_tokens": reason = .maxTokens
+        case "stop_sequence": reason = .stopSequence
+        case "refusal", "content_filter": reason = .refusal
+        default: reason = .other(raw)
+        }
+    }
+
+    mutating func updateUsage(_ update: JSON, _ sink: Sink) throws {
+        guard !update.obj.isEmpty else { return }
+        for (field, value) in update.obj { counts[field] = value }
+        func tokens(_ path: String) throws -> Int {
+            let value = counts.at(path)
+            if value.isNull { return 0 }
+            guard let n = value.optInt, (0...Int.max / 4).contains(n) else { throw SwilError.transport("Invalid token count") }
+            return n
+        }
+        let written: Int
+        let hour: Int
+        if adapter.api == .anthropic {
+            written = try tokens("cache_creation_input_tokens")
+            hour = try tokens("cache_creation.ephemeral_1h_input_tokens")
+            usage.cached = try tokens("cache_read_input_tokens")
+            usage.input = try tokens("input_tokens") + usage.cached + written
+            usage.output = try tokens("output_tokens")
+        } else {
+            written = 0
+            hour = 0
+            usage.cached = try tokens("prompt_tokens_details.cached_tokens")
+            usage.input = try tokens("prompt_tokens")
+            usage.output = try tokens("completion_tokens")
+        }
+        guard hour <= written, usage.cached <= usage.input else { throw SwilError.transport("Invalid cached token count") }
+        if let r = adapter.rates(model) {
+            let inputCost = Double(usage.input - usage.cached - written) * r.input + Double(usage.cached) * r.cached
+            let writeCost = Double(written - hour) * r.cacheWrite + Double(hour) * r.hourWrite
+            usage.costUsd = (inputCost + writeCost + Double(usage.output) * r.output) / 1_000_000
+        }
+        sink.yield(.usage(usage))
+    }
+
+    func finish(_ sink: Sink) throws {
+        guard let reason else { throw SwilError.transport("Missing completion stop reason") }
+        let tools = try calls.sorted { $0.key < $1.key }.map { _, call -> ToolCall in
+            let raw = call.arguments.isEmpty && adapter.api == .anthropic ? "{}" : call.arguments
+            guard !call.name.isEmpty, let args = JSON.parse(raw), case .object = args else {
+                throw SwilError.transport("Invalid tool call")
+            }
+            return ToolCall(id: call.id, name: call.name, arguments: args)
+        }
+        var content: [ContentPart] = text.isEmpty ? [] : [.text(text)]
+        if request.outputSchema != nil, tools.isEmpty, !refused {
+            switch reason {
+            case .endTurn, .stopSequence:
+                guard let json = JSON.parse(text) else { throw SwilError.transport("Invalid structured output") }
+                content = [.json(json)]
+            default: break
+            }
+        }
+        sink.yield(.done(Completion(message: Message(role: .assistant, content: content, toolCalls: tools),
+                                    stopReason: refused ? .refusal : reason, usage: usage, model: model)))
+    }
+}

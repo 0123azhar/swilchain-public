@@ -1,0 +1,91 @@
+// Runs an agent CLI line by line, and turns its stream-json lines into short readable activity lines.
+import Foundation
+@_spi(Internal) import SwilChainCore
+
+/// Launches a provider CLI and delivers its output to a host line by line.
+public enum CLIStream: Sendable {
+    /// The child environment: no parent-agent markers, and no separately billed API keys unless paid API use is authorized.
+    public static func childEnv(paidAPIAuthorized: Bool, base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var e = base
+        var drop = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"]
+        if !paidAPIAuthorized {                                 // never fall through to separately billed API keys
+            drop += ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"]
+            drop += ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"]
+        }
+        for k in drop { e.removeValue(forKey: k) }
+        return e
+    }
+
+    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
+    /// `activity` (when given) gets a start line and a readable line per stream event.
+    public static func run(_ args: [String], stdin: String, cwd: String, timeoutS: Double, env: [String: String],
+                           activity: ((String) -> Void)?, isCancelled: () throws -> Bool,
+                           onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
+        guard let p = LineProc(args, cwd: cwd, env: env) else { return (127, "", "cannot launch \(args.first ?? "")") }
+        // Off this thread: a CLI that never reads a > 64 KB prompt would otherwise block before the deadline loop starts.
+        Thread.detachNewThread { p.write(stdin); p.closeInput() }
+        activity?("▶︎ started \((args.first as NSString?)?.lastPathComponent ?? "")")
+        let deadline = now() + timeoutS
+        var why = "", waited = false
+        defer { if !waited { p.terminate(); _ = p.wait(timeout: 15) } }   // a throwing line handler must not leave the CLI running
+        loop: while true {
+            switch p.next(timeout: 1) {
+            case .eof: break loop
+            case .line(let l):
+                if let log = activity, let a = StreamSummary.line(l) { log(a) }
+                try onLine(l)
+            case .timeout: break
+            }
+            if now() > deadline { why = "timeout" } else if try isCancelled() { why = "cancelled" }
+            if !why.isEmpty {
+                p.terminate()
+                break
+            }
+        }
+        waited = true
+        let code = p.wait(timeout: 15)
+        return (code, why, p.stderrTail.tail(1500))
+    }
+}
+
+/// Extracts human-readable activity from provider stream events.
+public enum StreamSummary: Sendable {
+    /// Turn one stream-json line (Claude or Codex) into a short readable line, or nil to skip it.
+    public static func line(_ line: String) -> String? {
+        guard let m = JSON.parse(line) else { return nil }
+        func clip(_ s: String) -> String { s.trimmed.replacingOccurrences(of: "\n", with: " ").cut(300) }
+        switch m["type"].s {
+        case "assistant":                                       // Claude
+            var out: [String] = []
+            for c in m["message"]["content"].arr {
+                switch c["type"].s {
+                case "text": if !c["text"].s.trimmed.isEmpty { out.append("💬 " + clip(c["text"].s)) }
+                case "thinking": if !c["thinking"].s.trimmed.isEmpty { out.append("💭 " + clip(c["thinking"].s)) }
+                case "tool_use":
+                    let i = c["input"]
+                    let arg = firstNonEmpty(i["file_path"].s, i["path"].s, i["command"].s, i["pattern"].s, i["query"].s, i["url"].s, i["description"].s, i["device"].s, i["platform"].s)
+                    out.append("🔧 \(c["name"].s.replacingOccurrences(of: "mcp__studio__", with: "")) \(clip(arg))")
+                default: break
+                }
+            }
+            return out.isEmpty ? nil : out.joined(separator: "\n")
+        case "result": return m["is_error"].truthy ? "❌ " + clip(m["result"].description) : "✅ finished"
+        case "item.started", "item.completed":                  // Codex
+            let it = m["item"], done = m["type"].s == "item.completed"
+            switch it["type"].s {
+            case "agent_message": return done ? "💬 " + clip(it["text"].s) : nil
+            case "reasoning": return done ? "💭 " + clip(it["text"].s) : nil
+            case "command_execution": return done ? nil : "🔧 $ " + clip(it["command"].s)
+            case "file_change": return done ? "✏️ " + it["changes"].arr.map { $0["path"].s }.joined(separator: ", ") : nil
+            case "mcp_tool_call":
+                let i = it["arguments"]
+                let arg = firstNonEmpty(i["path"].s, i["command"].s, i["pattern"].s, i["query"].s, i["url"].s, i["device"].s, i["platform"].s)
+                return done ? nil : "🔧 \(it["server"].s == "studio" ? "" : it["server"].s + ".")\(it["tool"].s) \(clip(arg))"
+            case "web_search": return done ? nil : "🔎 " + clip(it["query"].s)
+            default: return nil
+            }
+        case "turn.failed", "error": return "❌ " + clip(m["error"]["message"].str ?? m["message"].s)
+        default: return nil
+        }
+    }
+}

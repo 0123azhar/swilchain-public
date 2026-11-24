@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['*']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  framework:
+    name: Build, test and document
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build with warnings as errors
+        run: swift build -Xswiftc -warnings-as-errors
+      - name: Test
+        run: swift test
+      - name: Build DocC archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sg="$RUNNER_TEMP/sg"; mkdir -p "$sg" "$RUNNER_TEMP/docc"
+          swift build --scratch-path "$RUNNER_TEMP/sgb" -Xswiftc -emit-symbol-graph -Xswiftc -emit-symbol-graph-dir -Xswiftc "$sg" > /dev/null
+          for dir in Sources/SwilChain*; do
+            m="${dir#Sources/}"; mkdir -p "$sg/$m.only"; cp "$sg/$m".symbols.json "$sg/$m"@*.symbols.json "$sg/$m.only/"
+            catalog=(); [ -d "$dir/$m.docc" ] && catalog=("$dir/$m.docc")
+            xcrun docc convert ${catalog[@]+"${catalog[@]}"} --fallback-display-name "$m" --fallback-bundle-identifier "org.swilchain.$m" \
+              --additional-symbol-graph-dir "$sg/$m.only" --output-path "$RUNNER_TEMP/docc/$m.doccarchive" > /dev/null
+          done
+          echo "OK: $(ls "$RUNNER_TEMP/docc" | wc -l | tr -d ' ') DocC archives"

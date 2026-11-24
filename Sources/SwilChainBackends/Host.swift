@@ -1,0 +1,106 @@
+// What a CLI agent backend needs from the app that hosts it (studio/FRAMEWORK.md, step 4). Backends read no global config: binaries,
+// settings, the tool server command, cancellation, the activity log, the process runner and usage readings all come from the host,
+// read on every run so owner edits take effect at once.
+import Foundation
+@_spi(Internal) import SwilChainCore
+
+/// Per-backend settings, read by the host for each run.
+public struct BackendSettings: Sendable {
+    /// Model identifiers keyed by cost tier.
+    public var models: [String: String]
+    /// Reasoning effort overrides keyed by cost tier.
+    public var efforts: [String: String]
+    /// Codex features disabled for every invocation.
+    public var featuresOff: [String]
+    /// Retry count and initial and maximum backoff intervals in seconds.
+    public var retry: (attempts: Int, baseS: Double, maxS: Double)
+    /// Usage pool reported by the simulated backend.
+    public var pool: String
+
+    /// Supplies model selection, retry policy and provider-specific settings for a run.
+    public init(models: [String: String] = [:], efforts: [String: String] = [:], featuresOff: [String] = [],
+                retry: (attempts: Int, baseS: Double, maxS: Double) = (2, 5, 60), pool: String = "") {
+        self.models = models
+        self.efforts = efforts
+        self.featuresOff = featuresOff
+        self.retry = retry
+        self.pool = pool
+    }
+}
+
+/// Hook for usage and limit signals the backends see while they run.
+public protocol RunObserver: AnyObject, Sendable {
+    /// A Claude `rate_limit_event`. True when the limit is reached.
+    func rateLimit(_ backend: String, _ info: JSON) throws -> Bool
+    /// The run hit a usage limit (message only, or a reported reset time).
+    func throttled(_ backend: String, resetsAt: Double?, _ why: String) throws
+    /// Codex: the provider-reported usage reading after every run, if any.
+    func afterRun(_ backend: String) throws -> JSON?
+    /// A simulated backend is about to run on `pool`.
+    func simulatedPool(_ pool: String, backend: String)
+    /// A simulated usage reading for `pool`.
+    func simulatedReading(_ pool: String, usedPct: Double, resetsAt: Double, note: String) throws
+}
+
+/// A tool server a CLI agent is launched with.
+public struct MCPLaunch: Sendable {
+    /// Executable used to start the tool server.
+    public var command: String
+    /// Arguments passed to the executable in order.
+    public var args: [String]
+    /// Environment entries supplied to the server process.
+    public var env: [String: String]
+    /// Describes a stdio tool server launch.
+    public init(command: String, args: [String], env: [String: String]) {
+        self.command = command
+        self.args = args
+        self.env = env
+    }
+}
+
+/// Supplies live settings, process execution and observations to CLI backends.
+public protocol BackendHost: AnyObject, Sendable {
+    /// Path of the CLI for `backend`, "" when it is not installed.
+    func binary(_ backend: String) -> String
+    /// Reads the current policy for a named backend.
+    func settings(_ backend: String) -> BackendSettings
+    /// The CLI's own built-in capabilities (read, write, web) this run keeps.
+    func nativeTools(_ spec: RunSpec) -> Set<String>
+    /// How the CLI launches the host's tool server for `role`.
+    func mcpCommand(role: String, project: String, run: Int?, actor: String) -> MCPLaunch
+    /// Further tool servers: {id, url} (HTTP) or {id, command, args, env} (stdio).
+    func extraMCPServers() -> [JSON]
+    /// Returns whether the identified run should stop.
+    func isCancelled(_ run: Int?) throws -> Bool
+    /// Records one human-readable activity line for a run.
+    func activity(_ run: Int, _ line: String)
+    /// Recipient of usage and rate-limit signals.
+    var observer: any RunObserver { get }
+    /// Run a CLI and feed its output lines to `onLine` (normally `CLIStream.run`). Returns (exit code, why it stopped, stderr tail).
+    func stream(_ args: [String], stdin: String, cwd: String, timeoutS: Double, run: Int?,
+                onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String)
+    /// Waits for the retry backoff interval, in seconds.
+    func sleep(_ seconds: Double)
+}
+
+/// Error classes shared by the backends.
+@_spi(Internal) public enum Backends: Sendable {
+    static let throttleRx = Rx("usage limit|rate limit|rate_limit|limit reached|too many requests|quota", ci: true)
+    static let authRx = Rx("not logged in|please run /login|authentication|unauthorized|401|login required|sign in", ci: true)
+
+    /// Brief network/CLI glitches worth repeating one call for (not limits, logins, timeouts or bad output).
+    static let transientRx = Rx("ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|socket hang up|network|connection (reset|refused|closed|error)|"
+                                       + "fetch failed|overloaded|529|502|503|504|bad gateway|service unavailable|internal server error|stream (error|disconnected)|"
+                                       + "temporarily unavailable|try again", ci: true)
+
+    @_spi(Internal) public static func transient(_ r: RunResult) -> Bool {
+        !r.ok && !r.throttled && !r.needsAuth && r.error != "timeout" && transientRx.test(r.error)
+    }
+}
+
+extension SyncAgentBackend {
+    /// Async entry point: runs the synchronous turn on `queue`, off the cooperative pool.
+    public func run(_ spec: RunSpec, queue: DispatchQueue, onSession: (@Sendable (String) -> Void)? = nil) async throws -> RunResult {
+        try await Blocking.run(on: queue) { try self.run(spec, onSession: onSession) }
+    }
+}
