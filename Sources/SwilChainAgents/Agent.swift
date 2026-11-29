@@ -58,6 +58,23 @@ public enum AgentEvent: Sendable {
     case done(AgentOutput)
 }
 
+/// A turn that was still calling tools when it reached its agent's step limit (`ToolAgent.Settings.maxSteps`).
+public struct StepLimitExceeded: Error, CustomStringConvertible, Sendable, Equatable {
+    /// Name of the agent whose turn stopped.
+    public var agent: String
+    /// Model calls the turn made.
+    public var steps: Int
+
+    /// Describes a turn that ran out of steps.
+    public init(agent: String, steps: Int) {
+        self.agent = agent
+        self.steps = steps
+    }
+
+    /// "<agent>: still calling tools after <steps> steps".
+    public var description: String { "\(agent): still calling tools after \(steps) steps" }
+}
+
 /// An actor guards its own state, but it is reentrant across awaits. A caller that needs one turn at a time (A2A) serialises turns itself.
 public protocol Agent: Actor {
     /// Stable name used to identify and route to this agent.

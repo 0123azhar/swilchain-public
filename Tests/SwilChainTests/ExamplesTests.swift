@@ -74,6 +74,30 @@ final class ExamplesTests: XCTestCase {
                                 "calculator@lab/calculator#2: add", "researcher@lab#1: notes_greet,calculator"])
     }
 
+    func testChatStreamsAnswersUsesItsTypedToolAndRemembersTheThread() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = MockLLM([
+            .toolCall("tip", ["bill": 40, "percent": 20, "people": 2]),
+            .respond { r in Message(role: .assistant, content: [.text("Each of you pays " + (toolResults(r).last?.components(separatedBy: "each pays ").last ?? "?"))]) },
+            .failure(SwilError.transport("Completion HTTP 529")),                       // retried by the example's RetryPolicy
+            .text("You asked me to split a bill."),
+        ])
+        let out = Locked("")
+        try await chat(["Split a 40 bill between two of us with a 20% tip", " ", "What did I ask?"], databasePath: dir.appendingPathComponent("chat.db").path,
+                       using: model) { s in out.withValue { $0 += s } }
+        XCTAssertEqual(out.v, "Each of you pays 24.00\nYou asked me to split a bill.\n")
+        let requests = await model.requests
+        XCTAssertEqual(requests.count, 4)
+        let schema = try XCTUnwrap(requests[0].tools.first { $0.name == "tip" }).inputSchema.json
+        XCTAssertEqual(schema["required"], ["bill"])
+        XCTAssertEqual(schema["properties"]["percent"]["description"], "Tip percentage; 15 when not given")
+        let replayed = requests[3].messages.filter { $0.role == .user || $0.role == .assistant }.map { m in
+            m.content.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined()
+        }
+        XCTAssertEqual(replayed, ["Split a 40 bill between two of us with a 20% tip", "Each of you pays 24.00", "What did I ask?"])
+    }
+
     func testAgentsExchangeMessageOverA2A() async throws {
         let reply = try await harborReport()
         XCTAssertEqual(reply, "Captain's log — Lookout received: Report in.")

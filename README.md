@@ -40,16 +40,21 @@ still takes the same parts directly.
 Guardrails listed in the block check the input, each tool call and tool answer, and the output. `agent.stream(input)` reports a
 turn as it runs (steps, text, tool calls and answers), and the tool calls of one model reply run in parallel.
 
+Middleware hooks into every model and tool call, for retries (`RetryPolicy`), logging (`LoggingMiddleware`) or your own `Hooks`.
+`TypedTool` takes a `Decodable` argument type and derives the schema the model sees. Each turn, model call and tool call is a span
+for SQLite, the unified log and Instruments (`OSLogTracer`), or any OpenTelemetry backend (`OpenTelemetryTracer`). `MockLLM`
+replays scripted replies in tests.
+
 | Products | Use |
 | --- | --- |
 | SwilChainCore, SwilChainHTTP | Messages, tools, model protocols, the declarative builder and HTTP completion adapters |
 | SwilChainFoundationModels | Apple's on-device model as an `LLM` (macOS 26 and later; empty with older SDKs) |
 | SwilChainAgents, SwilChainBackends | Tool loops, routing, checkpointed graphs and CLI backend adapters |
-| SwilChainStore, SwilChainTrace | SQLite storage, graph checkpoints and spans |
+| SwilChainStore, SwilChainTrace | SQLite storage and graph checkpoints; spans to SQLite, OSLog or OpenTelemetry |
 | SwilChainRAG, SwilChainEmbed, SwilChainMemory | Scoped retrieval, optional Core ML embeddings and conversation history |
 | SwilChainTools, SwilChainMCP, SwilChainA2A | Workspace tools, MCP clients (stdio, Streamable HTTP) and servers, and remote agents |
 
-Examples: [tool agent](Examples/ToolAgent.swift), [declarative researcher](Examples/Declarative.swift), [RAG Q&A](Examples/RAG.swift),
+Examples: [streamed chat](Examples/Chat.swift), [tool agent](Examples/ToolAgent.swift), [multi-agent researcher](Examples/Declarative.swift), [RAG Q&A](Examples/RAG.swift),
 [MCP server](Examples/MCP.swift) and [A2A conversation](Examples/A2A.swift). In Xcode, open the package, select the **SwilChainCore** scheme and choose
 **Product → Build Documentation**. Changes are in the [changelog](CHANGELOG.md).
 

@@ -39,3 +39,50 @@ jobs:
               --additional-symbol-graph-dir "$sg/$m.only" --output-path "$RUNNER_TEMP/docc/$m.doccarchive" > /dev/null
           done
           echo "OK: $(ls "$RUNNER_TEMP/docc" | wc -l | tr -d ' ') DocC archives"
+
+  api:
+    name: Public API changes
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Compare the public API with the latest release
+        shell: bash
+        run: |
+          set -uo pipefail
+          base=$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null) || { echo "OK: no release tag to compare with"; exit 0; }
+          if swift package diagnose-api-breaking-changes "$base" > "$RUNNER_TEMP/api.txt" 2>&1; then
+            echo "OK: no breaking API changes since $base"
+          else
+            echo "::warning title=Public API::changes since $base can break callers; note them under Unreleased in CHANGELOG.md"
+          fi
+          { echo "### Public API since $base"; echo '```'
+            grep -E 'breaking change|API breakage|Skipping' "$RUNNER_TEMP/api.txt" | grep -v '^<unknown>' | tail -n 80
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Publish the release
+    needs: framework
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create the GitHub release from its changelog section
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FAIL: $TAG is not a plain semver tag such as 0.4.0"; exit 1; }
+          notes=$(awk -v h="## $TAG" '$0 == h { found = 1; next } /^## / { if (found) exit } found' CHANGELOG.md)
+          [ -n "$(tr -d '[:space:]' <<< "$notes")" ] || { echo "FAIL: CHANGELOG.md has no '## $TAG' section"; exit 1; }
+          if gh release view "$TAG" > /dev/null 2>&1; then gh release edit "$TAG" --notes "$notes"
+          else gh release create "$TAG" --title "SwilChain $TAG" --notes "$notes" --verify-tag; fi
+          echo "OK: released $TAG"

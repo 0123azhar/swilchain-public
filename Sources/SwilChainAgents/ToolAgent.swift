@@ -2,7 +2,9 @@
 // replays the thread's history, then lets the LLM call tools until it answers in text or runs out of steps. Tools, memory and
 // retrieval are awaited through their async API, whose conformers keep blocking work off the cooperative pool. The tool calls of
 // one reply run at the same time, up to `parallelToolCalls`; synchronous tools run on `queue` inside their span, so the default
-// serial queue still runs them one at a time. Guardrails check the input, each tool call and answer, and the output. A streamed
+// serial queue still runs them one at a time. Guardrails check the input, each tool call and answer, and the output. Middleware
+// runs around each model call and tool call, and decides whether a failed model call is retried. The tracer records the turn
+// (`agent`), each model call (`llm`, with its usage) and each tool call (`tool`). A streamed
 // turn (`stream`) is the same turn with its progress reported as AgentEvents. The agent only recalls;
 // what is worth remembering is the caller's decision (Memory.remember). Recalled and retrieved text is untrusted data: it goes in
 // its own user message marked as reference data, never in the system prompt, and passages flagged as injection suspects are dropped.
@@ -73,14 +75,17 @@ public actor ToolAgent: Agent {
     let conversation: (any ConversationMemory)?
     let tracer: any Tracer
     let guardrails: [any Guardrail]
+    let middleware: [any AgentMiddleware]
     let queue: DispatchQueue
 
     /// `tools` keep their order in what the LLM is offered; a later tool with a name already seen is ignored. Synchronous tools
     /// run on `queue` (pass a concurrent queue to run them in parallel too); async tools, memory and retrieval choose where their
-    /// own blocking work runs. `guardrails` run in order on the input, each tool call and answer, and the output.
+    /// own blocking work runs. `guardrails` run in order on the input, each tool call and answer, and the output; `middleware`
+    /// runs in order around each model call and tool call.
     public init(name: String, llm: any LLM, tools: [any Tool] = [], settings: Settings = Settings(), memory: (any Memory)? = nil,
                 retriever: (any Retriever)? = nil, conversation: (any ConversationMemory)? = nil, tracer: any Tracer = NoopTracer(),
-                guardrails: [any Guardrail] = [], queue: DispatchQueue = DispatchQueue(label: "swilchain.tool-agent")) {
+                guardrails: [any Guardrail] = [], middleware: [any AgentMiddleware] = [],
+                queue: DispatchQueue = DispatchQueue(label: "swilchain.tool-agent")) {
         self.name = name
         self.llm = llm
         var byName: [String: any Tool] = [:], specs: [ToolSpec] = []
@@ -96,12 +101,14 @@ public actor ToolAgent: Agent {
         self.conversation = conversation
         self.tracer = tracer
         self.guardrails = guardrails
+        self.middleware = middleware
         self.queue = queue
     }
 
     /// One turn. `data` of the output: "steps" (LLM calls), "tools" (names called, in order) and "usage" (summed). The turn
     /// runs with `AgentContext.current` set to this agent, the input's thread and one level deeper than its caller. A guardrail
-    /// that blocks the input or the answer throws `GuardrailBlocked`; the turn is then not added to the history.
+    /// that blocks the input or the answer throws `GuardrailBlocked`; the turn is then not added to the history. A turn still
+    /// calling tools after `maxSteps` model calls throws ``StepLimitExceeded``, and a cancelled turn throws `CancellationError`.
     public func respond(_ input: AgentInput) async throws -> AgentOutput { try await run(input, emit: nil) }
 
     /// One turn, streamed: each model call streams its text, and tool calls and answers are reported as they happen.
@@ -114,7 +121,9 @@ public actor ToolAgent: Agent {
 
     private func run(_ input: AgentInput, emit: (@Sendable (AgentEvent) -> Void)?) async throws -> AgentOutput {
         let context = AgentContext(agent: name, thread: input.thread, depth: (AgentContext.current.get()?.depth ?? 0) + 1)
-        return try await AgentContext.current.withValue(context) { try await turn(input, context, emit) }
+        return try await AgentContext.current.withValue(context) {
+            try await tracer.with("agent", name, SpanAttributes(scope: input.thread, ref: name)) { try await self.turn(input, context, emit) }
+        }
     }
 
     private func turn(_ input: AgentInput, _ context: AgentContext, _ emit: (@Sendable (AgentEvent) -> Void)?) async throws -> AgentOutput {
@@ -151,8 +160,7 @@ public actor ToolAgent: Agent {
             emit?(.step(step))
             let request = CompletionRequest(messages: messages, tools: specs, model: s.model, effort: s.effort, maxTokens: s.maxTokens,
                                             temperature: s.temperature)
-            let c: Completion
-            if let emit { c = try await Self.streamed(llm, request, emit) } else { c = try await llm.complete(request) }
+            let c = try await callModel(request, context, emit)
             usage.input += c.usage.input
             usage.cached += c.usage.cached
             usage.output += c.usage.output
@@ -172,7 +180,44 @@ public actor ToolAgent: Agent {
             let results = try await runTools(calls, thread: input.thread, context: context, emit: emit)
             for (call, result) in zip(calls, results) { messages.append(Message(role: .tool, content: [.text(result)], toolCallId: call.id)) }
         }
-        throw SwilError.runtime("\(name): still calling tools after \(steps) steps")
+        throw StepLimitExceeded(agent: name, steps: steps)
+    }
+
+    /// One model call through the middleware, retried while the middleware asks. Each attempt is an `llm` span.
+    private func callModel(_ request: CompletionRequest, _ context: AgentContext, _ emit: (@Sendable (AgentEvent) -> Void)?) async throws -> Completion {
+        let request = middleware.isEmpty ? request : try await Middlewares.request(middleware, request, context: context)
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
+                let c = try await tracedCall(request, context.thread, emit)
+                return middleware.isEmpty ? c : try await Middlewares.completion(middleware, c, context: context)
+            } catch {
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                guard case .retry(let delay) = await Middlewares.recovery(middleware, error, attempt: attempt, context: context) else { throw error }
+                try await Task.sleep(for: delay)
+            }
+        }
+    }
+
+    /// One model call in an `llm` span that records its model, usage and cost.
+    private func tracedCall(_ request: CompletionRequest, _ thread: String, _ emit: (@Sendable (AgentEvent) -> Void)?) async throws -> Completion {
+        let id = llm.id, colon = id.firstIndex(of: ":")
+        let attrs = SpanAttributes(scope: thread, provider: colon.map { String(id[..<$0]) } ?? id,
+                                   model: request.model ?? colon.map { String(id[id.index(after: $0)...]) }, ref: name)
+        let span = await tracer.openSpan("llm", id, attrs, parent: SpanContext.current.get(), started: nil)
+        do {
+            try Task.checkCancellation()
+            let c: Completion
+            if let emit { c = try await Self.streamed(llm, request, emit) } else { c = try await llm.complete(request) }
+            let u = c.usage
+            await tracer.closeSpan(span, SpanEnd(ok: true, usage: ["input": .int(u.input), "cached": .int(u.cached), "output": .int(u.output)],
+                                                 costUsd: u.costUsd, model: c.model))
+            return c
+        } catch {
+            await tracer.closeSpan(span, SpanEnd(ok: false, error: "\(error)"))
+            throw error
+        }
     }
 
     /// The completion of a streamed model call; its text deltas are emitted as they arrive.
@@ -213,9 +258,10 @@ public actor ToolAgent: Agent {
         }
     }
 
-    /// One tool call through the guardrails, its span and the dispatch path; the answer is cut to `toolResultChars`. A call a
-    /// guardrail blocks or answers does not run and has no span.
-    nonisolated func runTool(_ call: ToolCall, thread: String, context: AgentContext, emit: (@Sendable (AgentEvent) -> Void)?) async throws -> String {
+    /// One tool call through the middleware, the guardrails, its span and the dispatch path; the answer is cut to
+    /// `toolResultChars`. A call a guardrail blocks or answers does not run, has no span and skips `afterTool`.
+    nonisolated func runTool(_ requested: ToolCall, thread: String, context: AgentContext, emit: (@Sendable (AgentEvent) -> Void)?) async throws -> String {
+        let call = middleware.isEmpty ? requested : try await Middlewares.toolCall(middleware, requested, context: context)
         emit?(.toolCall(call))
         let cap = settings.toolResultChars
         var result: String
@@ -240,6 +286,7 @@ public actor ToolAgent: Agent {
                 await tracer.closeSpan(span, Self.end(result))
             }
             result = result.cut(cap)
+            if !middleware.isEmpty { result = try await Middlewares.toolResult(middleware, call, result, context: context).cut(cap) }
             if !guardrails.isEmpty { result = try await Guardrails.toolResult(guardrails, call, result, context: context).cut(cap) }
         }
         emit?(.toolResult(call: call, result: result))
@@ -290,7 +337,7 @@ extension ToolAgent {
                                 passageChars: c.retrieval?.passageChars ?? d.passageChars, toolResultChars: c.toolResultChars ?? d.toolResultChars,
                                 parallelToolCalls: c.parallelToolCalls ?? d.parallelToolCalls)
         self.init(name: name, llm: llm, tools: c.tools, settings: settings, memory: c.recall?.memory, retriever: c.retrieval?.retriever,
-                  conversation: c.conversation, tracer: c.tracer ?? NoopTracer(), guardrails: c.guardrails, queue: queue)
+                  conversation: c.conversation, tracer: c.tracer ?? NoopTracer(), guardrails: c.guardrails, middleware: c.middleware, queue: queue)
     }
 
     /// Builds the agent from the listed components:

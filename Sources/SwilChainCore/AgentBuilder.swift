@@ -1,7 +1,7 @@
 // The declarative agent API. An @AgentBuilder closure lists components; each one adds to one AgentConfiguration, in order,
 // and an agent type builds itself from the result (ToolAgent in SwilChainAgents). Core holds the protocol, the builder and the
 // components made of Core types; other modules add their own: SubAgent (SwilChainAgents), MCPServer (SwilChainMCP),
-// RemoteAgent (SwilChainA2A), and a ToolRegistry is a component (SwilChainTools). Tools and guardrails may be listed directly. A component may do async work while the
+// RemoteAgent (SwilChainA2A), and a ToolRegistry is a component (SwilChainTools). Tools, guardrails and middleware may be listed directly. A component may do async work while the
 // agent is built (MCPServer starts its server and lists its tools), so building throws instead of failing on the first turn.
 import Foundation
 
@@ -31,6 +31,8 @@ public struct AgentConfiguration: Sendable {
     public var parallelToolCalls: Int?
     /// Checks on the turn's input, tool calls, tool answers and output, run in order.
     public var guardrails: [any Guardrail] = []
+    /// Hooks around each model call and tool call, run in order.
+    public var middleware: [any AgentMiddleware] = []
     /// Long-term memory recalled into each turn.
     public var recall: Recall?
     /// Passages retrieved into each turn.
@@ -112,7 +114,7 @@ public struct AgentComponents: AgentComponent {
     }
 }
 
-/// Collects an agent's components. Any ``Tool`` or ``Guardrail`` value, or an array of them, may be listed directly. `if`, `if let`,
+/// Collects an agent's components. Any ``Tool``, ``Guardrail`` or ``AgentMiddleware`` value, or an array of them, may be listed directly. `if`, `if let`,
 /// `switch`, `for` and `if #available` work as in any Swift block.
 @resultBuilder
 public enum AgentBuilder {
@@ -126,6 +128,10 @@ public enum AgentBuilder {
     public static func buildExpression(_ guardrail: some Guardrail) -> [any AgentComponent] { [GuardrailComponent(guardrail: guardrail)] }
     /// Guardrails, run in order.
     public static func buildExpression(_ guardrails: [any Guardrail]) -> [any AgentComponent] { guardrails.map { GuardrailComponent(guardrail: $0) } }
+    /// Middleware, run after the middleware listed before it.
+    public static func buildExpression(_ middleware: some AgentMiddleware) -> [any AgentComponent] { [MiddlewareComponent(middleware: middleware)] }
+    /// Middleware, run in order.
+    public static func buildExpression(_ middleware: [any AgentMiddleware]) -> [any AgentComponent] { middleware.map { MiddlewareComponent(middleware: $0) } }
     /// The statements of a block, in order.
     public static func buildBlock(_ parts: [any AgentComponent]...) -> [any AgentComponent] { parts.flatMap { $0 } }
     /// An `if` without an `else`: nothing when the condition is false.
@@ -152,6 +158,12 @@ struct ToolComponent: AgentComponent {
 struct GuardrailComponent: AgentComponent {
     let guardrail: any Guardrail
     func apply(to configuration: inout AgentConfiguration) async throws { configuration.guardrails.append(guardrail) }
+}
+
+/// Middleware listed directly in an ``AgentBuilder`` closure.
+struct MiddlewareComponent: AgentComponent {
+    let middleware: any AgentMiddleware
+    func apply(to configuration: inout AgentConfiguration) async throws { configuration.middleware.append(middleware) }
 }
 
 /// System instructions for the model. Several are joined with blank lines in the order listed; empty text adds nothing.
@@ -261,7 +273,7 @@ public struct History: AgentComponent {
     }
 }
 
-/// Records the agent's tool calls as spans.
+/// Records the agent's turns, model calls and tool calls as spans (kinds `agent`, `llm` and `tool`).
 public struct Tracing: AgentComponent {
     /// The tracer that records spans.
     public let tracer: any Tracer

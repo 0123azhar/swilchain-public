@@ -136,6 +136,10 @@ extension Tracer {
 public struct NoopTracer: SyncTracer {
     /// Creates a tracer that discards all spans.
     public init() {}
+    /// Always returns zero, without leaving the calling task.
+    public func openSpan(_ kind: String, _ name: String, _ attrs: SpanAttributes, parent: Int?, started: Double?) async -> Int { 0 }
+    /// Discards the span outcome, without leaving the calling task.
+    public func closeSpan(_ id: Int, _ end: SpanEnd) async {}
     /// Always returns zero, the unrecorded span identifier.
     @discardableResult public func open(_ kind: String, _ name: String, _ attrs: SpanAttributes, parent: Int?, started: Double?) -> Int { 0 }
     /// Discards the span outcome.

@@ -22,8 +22,8 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: frameworkTargets.map { .library(name: $0.name, targets: [$0.name]) },
     targets: frameworkTargets + [
-        .target(name: "Examples", dependencies: ["SwilChainCore", "SwilChainAgents", "SwilChainStore", "SwilChainRAG",
-                                                 "SwilChainTools", "SwilChainMCP", "SwilChainHTTP", "SwilChainA2A"],
+        .target(name: "Examples", dependencies: ["SwilChainCore", "SwilChainAgents", "SwilChainStore", "SwilChainRAG", "SwilChainMemory",
+                                                 "SwilChainTrace", "SwilChainTools", "SwilChainMCP", "SwilChainHTTP", "SwilChainA2A"],
                 path: "Examples", swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "SwilChainTests", dependencies: ["Examples"] + frameworkTargets.map { .target(name: $0.name) }),
     ],

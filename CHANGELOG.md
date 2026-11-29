@@ -31,6 +31,30 @@
 - `ToolAgent.Settings` gains `temperature`.
 - Fix: an `A2AServer` listening on port 0 advertised port 0 in its card; the card now names the port it got.
 
+- Middleware: an `AgentMiddleware` runs `beforeLLM`, `afterLLM`, `beforeTool`, `afterTool` and `onError` around each model call
+  and tool call of a `ToolAgent`. Middleware runs in the order listed and before the guardrails, so a guardrail still has the
+  last word. A hook that throws fails the turn. `Hooks` wraps closures. `RetryPolicy` retries transient model failures
+  (dropped connections, broken streams, HTTP 408, 409, 429 and 5xx) with exponential backoff, and `LoggingMiddleware` logs to
+  the unified log. List middleware in an `@AgentBuilder` block (`AgentConfiguration.middleware`) or pass
+  `ToolAgent(middleware:)`.
+- Tracing: `ToolAgent` now also records each turn (an `agent` span) and each model call (an `llm` span, with model, usage and
+  cost), and its tool spans nest under their turn. Code that reads spans by kind should filter on `tool`. New in
+  SwilChainTrace: `OSLogTracer` writes spans to the unified log and as signpost intervals for Instruments.
+  `OpenTelemetryTracer` exports them over OTLP/HTTP (JSON) with the OpenTelemetry GenAI attributes, in batches, with a bounded
+  queue (`dropped`, `flush()`). `NoopTracer`'s async spans no longer leave the calling task.
+- Typed tools: `TypedTool` decodes its arguments into a `ToolArguments` type and offers the model the schema derived from it.
+  `ArgumentInfo` adds descriptions and bounds, and arguments that do not decode are a `FAIL` answer that names the field.
+  `JSONSchema(for:)` derives the schema of any `Decodable` type. No macro and no dependency.
+- Testing: `MockLLM` replays scripted replies (text, tool calls, failures, closures), records each request and streams text word
+  by word.
+- Errors and cancellation: a turn that runs out of steps throws `StepLimitExceeded` instead of `SwilError.runtime`, with the
+  same text. A cancelled turn throws `CancellationError`, even when its model call then failed, and is never retried.
+- Examples and docs: `Examples/Chat.swift` is a streamed chat with history, a typed tool, retries, logging and signposts. New
+  DocC articles cover middleware, retries and cancellation, typed tools and testing agents, and SwilChainTrace has a landing
+  page.
+- CI: a pull request gets a report of public API changes since the latest release, and a plain semver tag whose build passes
+  publishes a GitHub release from its section of this changelog.
+
 ## 0.2.0
 
 - First public release, from a fresh source snapshot of `0.1.1`. The API and behaviour are unchanged.
