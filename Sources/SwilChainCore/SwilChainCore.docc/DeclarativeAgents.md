@@ -45,7 +45,8 @@ start, a remote agent that cannot be discovered, two tools with one name, or a s
 | ``Retrieval`` | SwilChainCore | Cited passages from a ``Retriever`` for each turn |
 | ``Recall`` | SwilChainCore | Long-term ``Memory`` recalled for each turn |
 | ``History`` | SwilChainCore | Per-thread ``ConversationMemory`` |
-| ``ModelSettings``, ``Limits`` | SwilChainCore | Model, effort, tokens, temperature; steps and tool-result size |
+| Any ``Guardrail``, such as ``FunctionGuardrail`` or ``RedactingGuardrail`` | SwilChainCore | Checks on input, tool calls, tool answers and output |
+| ``ModelSettings``, ``Limits`` | SwilChainCore | Model, effort, tokens, temperature; steps, tool-result size and parallel tool calls |
 | ``Tracing`` | SwilChainCore | Spans for each tool call |
 | `SubAgent` | SwilChainAgents | Another agent as a tool |
 | `MCPServer` | SwilChainMCP | An MCP server's tools, over stdio or Streamable HTTP |
@@ -72,6 +73,45 @@ struct ResearchKit: AgentComponent {
 A primitive component implements ``AgentComponent/apply(to:)`` instead. It edits the ``AgentConfiguration`` directly, may
 `await` (to connect to a service, for example), and throws to fail the build. Another agent type can build itself from the
 same components with ``AgentConfiguration/build(_:)``.
+
+## Guardrails
+
+A ``Guardrail`` checks four points of each turn: the user's input, each tool call before it runs, each tool answer before the
+model reads it, and the final answer before it is returned or remembered. It allows, rewrites or blocks. A blocked input or
+answer throws ``GuardrailBlocked`` and the turn is not added to the history; a blocked tool call or answer becomes the tool's
+`FAIL` answer, so the model can change course. Guardrails run in the order listed, and one that throws fails the turn.
+
+```swift
+let agent = try await ToolAgent(name: "assistant", llm: claude) {
+    workspaceTools
+    FunctionGuardrail("no-deletes") { check, _ in
+        if case .toolCall(let call) = check, call.name == "delete_file" { return .block("deleting files is not allowed") }
+        return .allow
+    }
+    RedactingGuardrail()                // secrets in tool answers and the output become <redacted>
+}
+```
+
+## Streaming and parallel tool calls
+
+Every agent has `stream(_:)`, which runs the turn that `respond(_:)` runs and reports it as `AgentEvent`s: each model step,
+text as it arrives, tool calls and answers, then the output. `ToolAgent` streams each model call; other agents send one `done`.
+Stopping iteration cancels the turn. Text deltas have not passed output guardrails, so show the `done` output as the answer.
+
+```swift
+for try await event in agent.stream(AgentInput(text: "Summarise the open issues", thread: "t-42")) {
+    switch event {
+    case .textDelta(let text): print(text, terminator: "")
+    case .toolCall(let call): print("\n→ \(call.name)")
+    case .done(let output): print("\n", output.text)
+    default: break
+    }
+}
+```
+
+The tool calls of one model reply run at the same time, up to `Limits(parallelToolCalls:)` (4 by default; 1 runs them one
+after another), and their answers reach the model in call order. Synchronous tools run on the agent's queue, which is serial
+unless you pass a concurrent one, so they keep running one at a time.
 
 ## Agents that call agents
 

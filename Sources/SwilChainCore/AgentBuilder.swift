@@ -1,7 +1,7 @@
 // The declarative agent API. An @AgentBuilder closure lists components; each one adds to one AgentConfiguration, in order,
 // and an agent type builds itself from the result (ToolAgent in SwilChainAgents). Core holds the protocol, the builder and the
 // components made of Core types; other modules add their own: SubAgent (SwilChainAgents), MCPServer (SwilChainMCP),
-// RemoteAgent (SwilChainA2A), and a ToolRegistry is a component (SwilChainTools). A component may do async work while the
+// RemoteAgent (SwilChainA2A), and a ToolRegistry is a component (SwilChainTools). Tools and guardrails may be listed directly. A component may do async work while the
 // agent is built (MCPServer starts its server and lists its tools), so building throws instead of failing on the first turn.
 import Foundation
 
@@ -27,6 +27,10 @@ public struct AgentConfiguration: Sendable {
     public var maxSteps: Int?
     /// Tool results longer than this are cut before the model sees them.
     public var toolResultChars: Int?
+    /// Tool calls from one model reply that run at the same time.
+    public var parallelToolCalls: Int?
+    /// Checks on the turn's input, tool calls, tool answers and output, run in order.
+    public var guardrails: [any Guardrail] = []
     /// Long-term memory recalled into each turn.
     public var recall: Recall?
     /// Passages retrieved into each turn.
@@ -108,7 +112,7 @@ public struct AgentComponents: AgentComponent {
     }
 }
 
-/// Collects an agent's components. Any ``Tool`` value, or an array of them, may be listed directly. `if`, `if let`,
+/// Collects an agent's components. Any ``Tool`` or ``Guardrail`` value, or an array of them, may be listed directly. `if`, `if let`,
 /// `switch`, `for` and `if #available` work as in any Swift block.
 @resultBuilder
 public enum AgentBuilder {
@@ -118,6 +122,10 @@ public enum AgentBuilder {
     public static func buildExpression(_ tool: some Tool) -> [any AgentComponent] { [ToolComponent(tool: tool)] }
     /// Tools, offered to the model in order.
     public static func buildExpression(_ tools: [any Tool]) -> [any AgentComponent] { tools.map { ToolComponent(tool: $0) } }
+    /// A guardrail, run after those listed before it.
+    public static func buildExpression(_ guardrail: some Guardrail) -> [any AgentComponent] { [GuardrailComponent(guardrail: guardrail)] }
+    /// Guardrails, run in order.
+    public static func buildExpression(_ guardrails: [any Guardrail]) -> [any AgentComponent] { guardrails.map { GuardrailComponent(guardrail: $0) } }
     /// The statements of a block, in order.
     public static func buildBlock(_ parts: [any AgentComponent]...) -> [any AgentComponent] { parts.flatMap { $0 } }
     /// An `if` without an `else`: nothing when the condition is false.
@@ -138,6 +146,12 @@ public enum AgentBuilder {
 struct ToolComponent: AgentComponent {
     let tool: any Tool
     func apply(to configuration: inout AgentConfiguration) async throws { configuration.tools.append(tool) }
+}
+
+/// A guardrail listed directly in an ``AgentBuilder`` closure.
+struct GuardrailComponent: AgentComponent {
+    let guardrail: any Guardrail
+    func apply(to configuration: inout AgentConfiguration) async throws { configuration.guardrails.append(guardrail) }
 }
 
 /// System instructions for the model. Several are joined with blank lines in the order listed; empty text adds nothing.
@@ -176,17 +190,20 @@ public struct ModelSettings: AgentComponent {
 
 /// Bounds on one turn. A nil value leaves the current bound.
 public struct Limits: AgentComponent {
-    /// Model calls per turn, and the characters of a tool result the model sees.
-    public let maxSteps: Int?, toolResultChars: Int?
+    /// Model calls per turn, the characters of a tool result the model sees, and the tool calls of one model reply that run
+    /// at the same time.
+    public let maxSteps: Int?, toolResultChars: Int?, parallelToolCalls: Int?
     /// Sets the given bounds; omitted ones stay as they are.
-    public init(maxSteps: Int? = nil, toolResultChars: Int? = nil) {
+    public init(maxSteps: Int? = nil, toolResultChars: Int? = nil, parallelToolCalls: Int? = nil) {
         self.maxSteps = maxSteps
         self.toolResultChars = toolResultChars
+        self.parallelToolCalls = parallelToolCalls
     }
 
     public func apply(to configuration: inout AgentConfiguration) async throws {
         if let v = maxSteps { configuration.maxSteps = max(1, v) }
         if let v = toolResultChars { configuration.toolResultChars = max(0, v) }
+        if let v = parallelToolCalls { configuration.parallelToolCalls = max(1, v) }
     }
 }
 

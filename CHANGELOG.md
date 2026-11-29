@@ -1,7 +1,20 @@
 # SwilChain changelog
 
-## Unreleased
+## 0.3.0
 
+- Streaming agent turns: `Agent.stream(_:)` returns `AsyncThrowingStream<AgentEvent, Error>` with `.step`, `.textDelta`,
+  `.toolCall`, `.toolResult` and a final `.done(AgentOutput)`. `ToolAgent` streams each model call through `LLM.stream`,
+  `RouterAgent` forwards the chosen agent's events, and any other agent gets a default stream with one `.done`. Stopping
+  iteration cancels the turn, and `ToolAgent` checks for cancellation before each model call.
+- Guardrails: a `Guardrail` checks a turn's input, each tool call before it runs, each tool answer before the model reads it,
+  and the output, and allows, rewrites or blocks (`GuardrailCheck`, `GuardrailStage`, `GuardrailVerdict`). A blocked input or
+  output throws `GuardrailBlocked` and the turn is not added to the history; a blocked tool call or answer becomes the tool's
+  `FAIL` answer. Guardrails run in order and fail closed: one that throws fails the turn. `FunctionGuardrail` wraps a closure
+  and `RedactingGuardrail` replaces secrets that `Redactor` recognises. Pass them as `ToolAgent(guardrails:)` or list them in
+  an `@AgentBuilder` block (`AgentConfiguration.guardrails`).
+- Parallel tool calls: the tool calls of one model reply run at the same time, up to `ToolAgent.Settings.parallelToolCalls`
+  (default 4) or `Limits(parallelToolCalls:)`, and their answers reach the model in call order. Synchronous tools still run
+  on the agent's queue, which is serial by default, so they keep running one at a time unless the queue is concurrent.
 - Declarative agents: list an agent's parts in an `@AgentBuilder` closure, `try await ToolAgent(name:llm:) { … }`. Core adds
   `AgentComponent`, `AgentConfiguration` and the components `Instructions`, `ModelSettings`, `Limits`, `Retrieval`, `Recall`,
   `History` and `Tracing`. Any `Tool`, `[any Tool]` or `ToolRegistry` can be listed directly. `SubAgent` (SwilChainAgents),

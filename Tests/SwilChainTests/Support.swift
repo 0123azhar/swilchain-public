@@ -40,3 +40,45 @@ struct ConceptEmbedder: Embedder {
         return v
     }
 }
+
+/// Replays scripted assistant replies in order (the last one repeats) and records each request. `stream` sends a reply's text
+/// word by word before its completion.
+struct ScriptedLLM: LLM {
+    let id = "test:scripted"
+    let replies: [Message]
+    let requests = Locked<[CompletionRequest]>([])
+    init(_ replies: [Message]) { self.replies = replies }
+
+    /// A reply in text.
+    static func say(_ text: String) -> Message { Message(role: .assistant, content: [.text(text)]) }
+    /// A reply that calls tools, with ids c1, c2, … in order.
+    static func call(_ calls: (String, JSON)...) -> Message {
+        Message(role: .assistant, content: [], toolCalls: calls.enumerated().map { ToolCall(id: "c\($0.offset + 1)", name: $0.element.0, arguments: $0.element.1) })
+    }
+
+    func complete(_ request: CompletionRequest) async throws -> Completion {
+        var n = 0
+        requests.withValue { n = $0.count; $0.append(request) }
+        let m = replies[min(n, replies.count - 1)]
+        return Completion(message: m, stopReason: m.toolCalls.isEmpty ? .endTurn : .toolUse, usage: Usage(input: 1, output: 1), model: id)
+    }
+
+    func stream(_ request: CompletionRequest) -> AsyncThrowingStream<CompletionEvent, Error> {
+        AsyncThrowingStream { c in
+            Task {
+                do {
+                    let done = try await complete(request)
+                    let words = done.message.content.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined().split(separator: " ")
+                    for (i, w) in words.enumerated() { c.yield(.textDelta((i == 0 ? "" : " ") + w)) }
+                    c.yield(.done(done))
+                    c.finish()
+                } catch { c.finish(throwing: error) }
+            }
+        }
+    }
+}
+
+/// The text of each tool result message in a request, in order.
+func toolResults(_ r: CompletionRequest) -> [String] {
+    r.messages.filter { $0.role == .tool }.map { m in m.content.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined() }
+}

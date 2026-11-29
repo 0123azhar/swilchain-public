@@ -28,6 +28,16 @@ Start with <doc:BuildingAnAgent> to choose a library and make a model call, then
 - ``Tracing``
 - ``AgentContext``
 
+### Guardrails
+
+- ``Guardrail``
+- ``GuardrailCheck``
+- ``GuardrailStage``
+- ``GuardrailVerdict``
+- ``GuardrailBlocked``
+- ``FunctionGuardrail``
+- ``RedactingGuardrail``
+
 ### Chat and model output
 
 - ``LLM``

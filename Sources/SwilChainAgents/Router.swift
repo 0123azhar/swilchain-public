@@ -73,16 +73,34 @@ public actor RouterAgent: Agent {
     }
 
     public func respond(_ input: AgentInput) async throws -> AgentOutput {
+        let (agent, label) = try pick(input)
+        return label(try await agent.respond(input))
+    }
+
+    /// The chosen agent's stream, its output labelled as ``respond(_:)`` labels it.
+    public nonisolated func stream(_ input: AgentInput) -> AsyncThrowingStream<AgentEvent, Error> {
+        agentEvents { c in
+            let (agent, label) = try self.pick(input)
+            for try await e in agent.stream(input) {
+                if case .done(let out) = e { c.yield(.done(label(out))) } else { c.yield(e) }
+            }
+        }
+    }
+
+    /// The agent that answers `input`, and what labels its output with the routing.
+    nonisolated func pick(_ input: AgentInput) throws -> (any Agent, @Sendable (AgentOutput) -> AgentOutput) {
         let r = Router.route(order) { judge(input, $0) }
         guard let pick = r.chosen, let agent = agents[pick] else {
             throw SwilError.runtime("\(name): no eligible agent: " + r.skipped.joined(separator: "; "))
         }
-        var out = try await agent.respond(input)
-        var data = out.data ?? [:]
-        if case .object = data {} else { data = ["result": data] }
-        data["routed_to"] = .string(pick)
-        data["routing"] = ["scores": .object(r.scores.mapValues { .double($0) }), "skipped": .array(r.skipped.map { .string($0) })]
-        out.data = data
-        return out
+        let routing: JSON = ["scores": .object(r.scores.mapValues { .double($0) }), "skipped": .array(r.skipped.map { .string($0) })]
+        return (agent, { out in
+            var out = out, data = out.data ?? [:]
+            if case .object = data {} else { data = ["result": data] }
+            data["routed_to"] = .string(pick)
+            data["routing"] = routing
+            out.data = data
+            return out
+        })
     }
 }

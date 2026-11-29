@@ -10,7 +10,7 @@ Swift tools 6.0 or later. MIT licensed ([LICENSE](LICENSE)); see [CONTRIBUTING.m
 of its URL, so products use `package: "swilchain-public"`.
 
 ```swift
-dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.2.0"))],
+dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.3.0"))],
 targets: [
     .executableTarget(name: "MyAgent", dependencies: [
         .product(name: "SwilChainCore", package: "swilchain-public"),
@@ -36,6 +36,9 @@ let reply = try await researcher.respond(AgentInput(text: "How does the cache ev
 Building fails early (a server that does not start, duplicate tool names), `if`/`for`/`if #available` work inside the block,
 and your own components compose like SwiftUI views. See the DocC article *Declarative agents*. `ToolAgent(name:llm:tools:settings:…)`
 still takes the same parts directly.
+
+Guardrails listed in the block check the input, each tool call and tool answer, and the output. `agent.stream(input)` reports a
+turn as it runs (steps, text, tool calls and answers), and the tool calls of one model reply run in parallel.
 
 | Products | Use |
 | --- | --- |
