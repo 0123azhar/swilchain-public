@@ -1,6 +1,8 @@
-// Client for an outside MCP server over stdio (one process per client, started on first use, requests serialised), and its
-// tools as Tool values (MCPRemoteTool). The studio calls it StdioMCP; its Xcode, GitHub and VS Code bridges use it.
+// Client for an outside MCP server over stdio (one process per client, started on first use, requests serialised) or over
+// Streamable HTTP (StreamableHTTP below), and its tools as Tool values (MCPRemoteTool). The studio calls it StdioMCP; its
+// Xcode, GitHub and VS Code bridges use it.
 import Foundation
+import os
 @_spi(Internal) import SwilChainCore
 
 
@@ -18,6 +20,8 @@ public actor MCPClient {
     @_spi(Internal) public private(set) var transport: Transport?, cache: [String: String] = [:]
     private var listedTools: [JSON]?
     private var proc: Process?, input: FileHandle?, inbox = Inbox(), nextId = 1
+    private let http: StreamableHTTP?
+    private var httpReady = false
     // Child process I/O can block. Each exchange stays on this dedicated executor through its reply.
     private let executor = DispatchSerialQueue(label: "swilchain.mcp.client")
     /// Serial executor for blocking subprocess I/O.
@@ -74,6 +78,16 @@ public actor MCPClient {
         self.label = label
         self.clientName = client
         self.launch = launch
+        self.http = nil
+    }
+
+    /// A client for the server at `url`, over MCP's Streamable HTTP transport. `headers` (for example `Authorization`) are
+    /// resolved for each request. The session starts on first use and starts again when the server forgets it.
+    public init(_ label: String, client: String, url: URL, headers: @escaping @Sendable () -> [String: String] = { [:] }) {
+        self.label = label
+        self.clientName = client
+        self.launch = { throw SwilError.value("\(label) is an HTTP MCP server") }
+        self.http = StreamableHTTP(url: url, headers: headers)
     }
 
     /// Forget cached tools and memo (tests; a stopped server restarts by itself).
@@ -83,6 +97,14 @@ public actor MCPClient {
     }
 
     private func start() throws {
+        if let h = http {
+            guard !httpReady else { return }
+            reset()
+            _ = try send("initialize", Self.initialize(clientName), timeout: 30)
+            _ = try h.post(Self.initialized, timeout: 30)
+            httpReady = true
+            return
+        }
         if let p = proc, p.isRunning { return }
         try? input?.close(); input = nil   // release the dead server's stdin pipe before restarting
         let (exe, args, env) = try launch()
@@ -107,15 +129,21 @@ public actor MCPClient {
         proc = p
         input = inPipe.fileHandleForWriting
         reset()
-        _ = try send("initialize", ["protocolVersion": "2025-06-18", "capabilities": [:], "clientInfo": ["name": J(clientName), "version": "1"]], timeout: 30)
-        input?.write(Data(((["jsonrpc": "2.0", "method": "notifications/initialized"] as JSON).dump() + "\n").utf8))
+        _ = try send("initialize", Self.initialize(clientName), timeout: 30)
+        input?.write(Data((Self.initialized.dump() + "\n").utf8))
     }
+
+    static func initialize(_ client: String) -> JSON {
+        ["protocolVersion": "2025-06-18", "capabilities": [:], "clientInfo": ["name": J(client), "version": "1"]]
+    }
+    static let initialized: JSON = ["jsonrpc": "2.0", "method": "notifications/initialized"]
 
     private func send(_ method: String, _ params: JSON, timeout: Double) throws -> JSON {
         let id = nextId
         nextId += 1
         let msg: JSON = ["jsonrpc": "2.0", "id": .int(id), "method": J(method), "params": params]
         if let t = transport { return try t(msg) }
+        if let h = http { return try h.post(msg, timeout: timeout) ?? [:] }
         inbox.expect(id)
         try input?.write(contentsOf: Data((msg.dump() + "\n").utf8))
         return try inbox.take(label: label, method: method, timeout: timeout)
@@ -124,14 +152,19 @@ public actor MCPClient {
     /// Sends a JSON-RPC method and returns its result before the deadline.
     public func request(_ method: String, _ params: JSON = [:], timeout: Double = 120) throws -> JSON {
         if transport == nil { try start() }
-        let r = try send(method, params, timeout: timeout)
+        let r: JSON
+        do { r = try send(method, params, timeout: timeout) } catch is StreamableHTTP.SessionExpired {
+            httpReady = false                                       // the server forgot the session: start a new one, once
+            try start()
+            r = try send(method, params, timeout: timeout)
+        }
         if let e = r["error"]["message"].str { throw SwilError.value("\(label): \(e)") }
         return r["result"]
     }
 
     /// Discovers the server's advertised tool definitions.
     public func tools() throws -> [JSON] {
-        if let t = listedTools, transport != nil || proc?.isRunning == true { return t }
+        if let t = listedTools, transport != nil || httpReady || proc?.isRunning == true { return t }
         let t = try request("tools/list")["tools"].arr
         listedTools = t
         return t
@@ -182,4 +215,83 @@ public struct MCPRemoteTool: SyncTool {
 extension MCPRemoteTool {
     /// Synchronous tool dispatch from a plain thread.
     public func call(_ args: JSON) throws -> String { try Blocking.wait { try await self.call(args) } }
+}
+
+/// MCP's Streamable HTTP transport, client side: each message is a POST answered with JSON, or with an SSE stream that carries
+/// the reply. The session id the server assigns is sent back on every later request. An exchange blocks its thread, the
+/// client's own executor, as a stdio exchange does.
+final class StreamableHTTP: Sendable {
+    /// HTTP 404 to a request that carried a session id: the server forgot the session.
+    struct SessionExpired: Error {}
+
+    let url: URL
+    let headers: @Sendable () -> [String: String]
+    private let session = URLSession(configuration: .ephemeral)
+    private let sessionId = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+    init(url: URL, headers: @escaping @Sendable () -> [String: String]) {
+        self.url = url
+        self.headers = headers
+    }
+
+    /// The reply that carries `msg`'s id, or nil for a notification.
+    func post(_ msg: JSON, timeout: Double) throws -> JSON? {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = "POST"
+        req.httpBody = Data(msg.dump().utf8)
+        for (k, v) in headers() { req.setValue(v, forHTTPHeaderField: k) }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        req.setValue(MCPToolServer.protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
+        let sent = sessionId.withLock { $0 }
+        if let s = sent { req.setValue(s, forHTTPHeaderField: "Mcp-Session-Id") }
+        let (data, response) = try exchange(req)
+        if response.statusCode == 404, sent != nil {
+            sessionId.withLock { $0 = nil }
+            throw SessionExpired()
+        }
+        if let s = response.value(forHTTPHeaderField: "Mcp-Session-Id"), !s.isEmpty { sessionId.withLock { $0 = s } }
+        guard (200..<300).contains(response.statusCode) else { throw SwilError.transport("MCP HTTP \(response.statusCode) from \(url)") }
+        let id = msg["id"]
+        if id.isNull { return nil }
+        let body = String(decoding: data, as: UTF8.self)
+        let sse = response.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("text/event-stream") == true
+        guard let reply = (sse ? Self.events(body) : [body]).compactMap(JSON.parse).first(where: { $0["id"] == id }) else {
+            throw SwilError.transport("MCP HTTP \(response.statusCode) from \(url) without a reply")
+        }
+        return reply
+    }
+
+    /// The data of each event in an SSE body: its `data:` lines, joined by newlines.
+    static func events(_ body: String) -> [String] {
+        var out: [String] = [], data: [String] = []
+        // "\r\n" is one Character, so lines are split after normalising the three line endings SSE allows.
+        for line in body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.isEmpty {
+                if !data.isEmpty { out.append(data.joined(separator: "\n")) }
+                data = []
+            } else if line.hasPrefix("data:") {
+                let value = line.dropFirst(5)
+                data.append(String(value.first == " " ? value.dropFirst() : value))
+            }
+        }
+        if !data.isEmpty { out.append(data.joined(separator: "\n")) }
+        return out
+    }
+
+    private func exchange(_ req: URLRequest) throws -> (Data, HTTPURLResponse) {
+        let done = DispatchSemaphore(value: 0)  // thread-bound: holds the client's own executor until the reply, as a stdio exchange does
+        let result = OSAllocatedUnfairLock<Result<(Data, HTTPURLResponse), any Error>?>(initialState: nil)
+        session.dataTask(with: req) { data, response, error in
+            let r: Result<(Data, HTTPURLResponse), any Error>
+            if let error { r = .failure(error) }
+            else if let http = response as? HTTPURLResponse { r = .success((data ?? Data(), http)) }
+            else { r = .failure(SwilError.transport("no HTTP response from \(req.url?.absoluteString ?? "")")) }
+            result.withLock { $0 = r }
+            done.signal()
+        }.resume()
+        done.wait()
+        return try result.withLock { $0 }!.get()
+    }
 }

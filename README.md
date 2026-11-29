@@ -20,18 +20,34 @@ targets: [
 ]
 ```
 
-Pass an `HTTPLLM` or your own `LLM` to `ToolAgent`, then await `respond(_:)` with a message and conversation thread.
+Describe an agent by listing its parts; each module contributes its own components:
+
+```swift
+let researcher = try await ToolAgent(name: "researcher", llm: HTTPLLM(api: .anthropic, model: model, endpoint: url, keychainAccount: "anthropic")) {
+    Instructions("You are a researcher. Cite sources as [n].")
+    MCPServer("files", command: "npx", arguments: ["-y", "@modelcontextprotocol/server-filesystem", docs])
+    Retrieval(index, scopes: ["papers"])
+    History(conversations)
+    SubAgent(coder, description: "Writes and explains Swift code.")
+}
+let reply = try await researcher.respond(AgentInput(text: "How does the cache evict?", thread: "t-42"))
+```
+
+Building fails early (a server that does not start, duplicate tool names), `if`/`for`/`if #available` work inside the block,
+and your own components compose like SwiftUI views. See the DocC article *Declarative agents*. `ToolAgent(name:llm:tools:settings:…)`
+still takes the same parts directly.
 
 | Products | Use |
 | --- | --- |
-| SwilChainCore, SwilChainHTTP | Messages, tools, model protocols and HTTP completion adapters |
+| SwilChainCore, SwilChainHTTP | Messages, tools, model protocols, the declarative builder and HTTP completion adapters |
+| SwilChainFoundationModels | Apple's on-device model as an `LLM` (macOS 26 and later; empty with older SDKs) |
 | SwilChainAgents, SwilChainBackends | Tool loops, routing, checkpointed graphs and CLI backend adapters |
 | SwilChainStore, SwilChainTrace | SQLite storage, graph checkpoints and spans |
 | SwilChainRAG, SwilChainEmbed, SwilChainMemory | Scoped retrieval, optional Core ML embeddings and conversation history |
-| SwilChainTools, SwilChainMCP, SwilChainA2A | Workspace tools, MCP clients and servers, and remote agent conversations |
+| SwilChainTools, SwilChainMCP, SwilChainA2A | Workspace tools, MCP clients (stdio, Streamable HTTP) and servers, and remote agents |
 
-Examples: [tool agent](Examples/ToolAgent.swift), [RAG Q&A](Examples/RAG.swift), [MCP server](Examples/MCP.swift) and
-[A2A conversation](Examples/A2A.swift). In Xcode, open the package, select the **SwilChainCore** scheme and choose
+Examples: [tool agent](Examples/ToolAgent.swift), [declarative researcher](Examples/Declarative.swift), [RAG Q&A](Examples/RAG.swift),
+[MCP server](Examples/MCP.swift) and [A2A conversation](Examples/A2A.swift). In Xcode, open the package, select the **SwilChainCore** scheme and choose
 **Product → Build Documentation**. Changes are in the [changelog](CHANGELOG.md).
 
 ## Develop

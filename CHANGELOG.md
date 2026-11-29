@@ -1,5 +1,23 @@
 # SwilChain changelog
 
+## Unreleased
+
+- Declarative agents: list an agent's parts in an `@AgentBuilder` closure, `try await ToolAgent(name:llm:) { … }`. Core adds
+  `AgentComponent`, `AgentConfiguration` and the components `Instructions`, `ModelSettings`, `Limits`, `Retrieval`, `Recall`,
+  `History` and `Tracing`. Any `Tool`, `[any Tool]` or `ToolRegistry` can be listed directly. `SubAgent` (SwilChainAgents),
+  `MCPServer` (SwilChainMCP) and `RemoteAgent` (SwilChainA2A) add other agents, MCP servers and A2A agents. `if`, `for`,
+  `switch` and `if #available` work in the block, and custom components compose through `body`. Building fails on a component
+  error, duplicate or empty tool names, or a second `Retrieval`, `Recall`, `History` or `Tracing`.
+- `AgentTool` offers any `Agent` as a tool. The sub-agent's thread is the caller's thread plus `/<name>`, and calls nested more
+  than `maxDepth` (4) agents deep answer `FAIL`. `AgentContext.current` (a task-local that `ToolAgent` sets for each turn) tells
+  async tools which agent, thread and depth called them.
+- New product `SwilChainFoundationModels`: `FoundationModelsLLM` runs Apple's on-device model (macOS 26 and later) as an `LLM`,
+  with tools and structured output. It is weak-linked, and with an SDK that has no FoundationModels the module is empty.
+- `MCPClient(_:client:url:headers:)` speaks MCP's Streamable HTTP transport. It accepts JSON and SSE replies, echoes
+  `Mcp-Session-Id`, and starts a new session when the server answers 404.
+- `ToolAgent.Settings` gains `temperature`.
+- Fix: an `A2AServer` listening on port 0 advertised port 0 in its card; the card now names the port it got.
+
 ## 0.2.0
 
 - First public release, from a fresh source snapshot of `0.1.1`. The API and behaviour are unchanged.

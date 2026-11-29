@@ -69,3 +69,8 @@ public struct ToolRegistry: Sendable {
         return try t.call(ToolDispatch.bounded(t, args))
     }
 }
+
+/// Listed in an `@AgentBuilder` closure, a registry offers all of its tools, in order.
+extension ToolRegistry: AgentComponent {
+    public func apply(to configuration: inout AgentConfiguration) async throws { configuration.tools += tools }
+}

@@ -3,6 +3,7 @@ import XCTest
 @testable import Examples
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainMCP
+@_spi(Internal) import SwilChainAgents
 
 private struct ExampleModel: LLM {
     let id = "local:fixture"
@@ -52,6 +53,25 @@ final class ExamplesTests: XCTestCase {
         let reply = await makeGreetingServer().handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                                        "params": ["name": "greet", "arguments": ["name": "Ada"]]])
         XCTAssertEqual(reply?["result"]["content"][0]["text"].str, "OK: Hello, Ada!")
+    }
+
+    func testDeclarativeResearcherDelegatesToItsCalculator() async throws {
+        let seen = Locked<[String]>([])
+        let model = ExampleModel { request in
+            let tools = request.tools.map(\.name), context = AgentContext.current.get()
+            seen.withValue { $0.append("\(context?.agent ?? "-")@\(context?.thread ?? "-")#\(context?.depth ?? 0): \(tools.joined(separator: ","))") }
+            if let result = request.messages.last, result.role == .tool { return Message(role: .assistant, content: result.content) }
+            return tools.contains("add")
+                ? Message(role: .assistant, content: [], toolCalls: [ToolCall(id: "sum", name: "add", arguments: ["a": 2, "b": 3])])
+                : Message(role: .assistant, content: [], toolCalls: [ToolCall(id: "ask", name: "calculator", arguments: ["message": "2 + 3"])])
+        }
+        let server = makeGreetingServer(), notes = MCPClient("notes", client: "test") { throw SwilError.value("in-process") }
+        await notes.setTransport { server.handle($0) ?? [:] }
+        let researcher = try await makeResearcher(using: model, notes: notes)
+        let reply = try await researcher.respond(AgentInput(text: "What is 2 + 3?", thread: "lab"))
+        XCTAssertEqual(reply.text, "OK: calculator\nOK: 5.0")
+        XCTAssertEqual(seen.v, ["researcher@lab#1: notes_greet,calculator", "calculator@lab/calculator#2: add",
+                                "calculator@lab/calculator#2: add", "researcher@lab#1: notes_greet,calculator"])
     }
 
     func testAgentsExchangeMessageOverA2A() async throws {

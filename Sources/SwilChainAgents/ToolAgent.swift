@@ -19,6 +19,8 @@ public actor ToolAgent: Agent {
         public var effort: String?
         /// Maximum output tokens requested per model call.
         public var maxTokens: Int?
+        /// Sampling temperature for providers that support it.
+        public var temperature: Double?
         /// LLM calls per turn; a turn still calling tools after this many fails.
         public var maxSteps: Int
         /// Memory recall: at most `recallK` items and `recallChars` characters, from `memoryScope`.
@@ -37,13 +39,14 @@ public actor ToolAgent: Agent {
         public var toolResultChars: Int
 
         /// Configures model selection, retrieval and per-turn resource limits.
-        public init(system: String = "", model: String? = nil, effort: String? = nil, maxTokens: Int? = nil, maxSteps: Int = 8,
+        public init(system: String = "", model: String? = nil, effort: String? = nil, maxTokens: Int? = nil, temperature: Double? = nil, maxSteps: Int = 8,
                     memoryScope: String = "shared", recallK: Int = 5, recallChars: Int = 4000, scopes: [String] = ["shared"],
                     retrieveK: Int = 5, passageChars: Int = 1200, toolResultChars: Int = 8000) {
             self.system = system
             self.model = model
             self.effort = effort
             self.maxTokens = maxTokens
+            self.temperature = temperature
             self.maxSteps = max(1, maxSteps)
             self.memoryScope = memoryScope
             self.recallK = recallK
@@ -88,8 +91,14 @@ public actor ToolAgent: Agent {
         self.queue = queue
     }
 
-    /// One turn. `data` of the output: "steps" (LLM calls), "tools" (names called, in order) and "usage" (summed).
+    /// One turn. `data` of the output: "steps" (LLM calls), "tools" (names called, in order) and "usage" (summed). The turn
+    /// runs with `AgentContext.current` set to this agent, the input's thread and one level deeper than its caller.
     public func respond(_ input: AgentInput) async throws -> AgentOutput {
+        let context = AgentContext(agent: name, thread: input.thread, depth: (AgentContext.current.get()?.depth ?? 0) + 1)
+        return try await AgentContext.current.withValue(context) { try await turn(input) }
+    }
+
+    private func turn(_ input: AgentInput) async throws -> AgentOutput {
         let asked = now(), s = settings
         var parts: [String] = []
         if let m = memory {
@@ -118,7 +127,8 @@ public actor ToolAgent: Agent {
         var usage = Usage(), called: [String] = []
         let steps = max(1, s.maxSteps)
         for step in 1...steps {
-            let c = try await llm.complete(CompletionRequest(messages: messages, tools: specs, model: s.model, effort: s.effort, maxTokens: s.maxTokens))
+            let c = try await llm.complete(CompletionRequest(messages: messages, tools: specs, model: s.model, effort: s.effort, maxTokens: s.maxTokens,
+                                                         temperature: s.temperature))
             usage.input += c.usage.input
             usage.cached += c.usage.cached
             usage.output += c.usage.output
@@ -186,5 +196,41 @@ public actor ToolAgent: Agent {
     /// The text parts of a message, joined.
     @_spi(Internal) public static func text(_ m: Message) -> String {
         m.content.compactMap { if case .text(let t) = $0 { return t } else { return nil } }.joined(separator: "\n")
+    }
+}
+
+// Declarative construction: the components of an @AgentBuilder closure become the agent's tools, settings, memory and retrieval.
+extension ToolAgent {
+    /// Builds the agent from a validated configuration. A setting the configuration leaves nil takes the ``Settings`` default.
+    public init(name: String, llm: any LLM, configuration c: AgentConfiguration,
+                queue: DispatchQueue = DispatchQueue(label: "swilchain.tool-agent")) throws {
+        try c.validate()
+        let d = Settings()
+        let settings = Settings(system: c.instructions.joined(separator: "\n\n"), model: c.model, effort: c.effort, maxTokens: c.maxTokens,
+                                temperature: c.temperature, maxSteps: c.maxSteps ?? d.maxSteps, memoryScope: c.recall?.scope ?? d.memoryScope,
+                                recallK: c.recall?.k ?? d.recallK, recallChars: c.recall?.maxChars ?? d.recallChars,
+                                scopes: c.retrieval?.scopes ?? d.scopes, retrieveK: c.retrieval?.k ?? d.retrieveK,
+                                passageChars: c.retrieval?.passageChars ?? d.passageChars, toolResultChars: c.toolResultChars ?? d.toolResultChars)
+        self.init(name: name, llm: llm, tools: c.tools, settings: settings, memory: c.recall?.memory, retriever: c.retrieval?.retriever,
+                  conversation: c.conversation, tracer: c.tracer ?? NoopTracer(), queue: queue)
+    }
+
+    /// Builds the agent from the listed components:
+    ///
+    /// ```swift
+    /// let researcher = try await ToolAgent(name: "researcher", llm: claude) {
+    ///     Instructions("You are a researcher. Cite sources as [n].")
+    ///     MCPServer("files", command: "npx", arguments: ["-y", "@modelcontextprotocol/server-filesystem", docs])
+    ///     Retrieval(index, scopes: ["papers"])
+    ///     History(conversations)
+    ///     SubAgent(coder, description: "Writes and explains Swift code.")
+    /// }
+    /// ```
+    ///
+    /// Building applies each component in order and throws when one fails (an MCP server that does not start) or when the
+    /// result is invalid (two tools with one name, a second `Retrieval`).
+    public init(name: String, llm: any LLM, queue: DispatchQueue = DispatchQueue(label: "swilchain.tool-agent"),
+                @AgentBuilder _ components: () throws -> AgentComponents) async throws {
+        try self.init(name: name, llm: llm, configuration: await AgentConfiguration.build(components), queue: queue)
     }
 }

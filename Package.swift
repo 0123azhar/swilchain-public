@@ -14,6 +14,7 @@ let frameworkTargets: [Target] = [
     .target(name: "SwilChainMemory", dependencies: ["SwilChainCore"], swiftSettings: [.swiftLanguageMode(.v6)]),
     .target(name: "SwilChainAgents", dependencies: ["SwilChainCore", "SwilChainBackends"], swiftSettings: [.swiftLanguageMode(.v6)]),
     .target(name: "SwilChainA2A", dependencies: ["SwilChainCore", "SwilChainHTTP", "SwilChainAgents"], swiftSettings: [.swiftLanguageMode(.v6)]),
+    .target(name: "SwilChainFoundationModels", dependencies: ["SwilChainCore"], swiftSettings: [.swiftLanguageMode(.v6)]),
 ]
 
 let package = Package(

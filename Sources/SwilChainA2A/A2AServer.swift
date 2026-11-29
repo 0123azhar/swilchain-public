@@ -7,6 +7,7 @@
 // a longer turn comes back WORKING and the caller polls GetTask. A new contextId starts a fresh conversation (AgentInput.fresh).
 // Tasks belong to the client that sent them; the A2ATaskStore keeps them within its retention.
 import Foundation
+import os
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainHTTP
 @_spi(Internal) import SwilChainAgents
@@ -219,10 +220,13 @@ public final class A2AServer: Sendable {
     /// Serve the card and JSON-RPC on host:port (every client is "anonymous" unless `authenticate` says otherwise).
     public func listen(host: String = "127.0.0.1", port: UInt16, issuer: String? = nil, queue: DispatchQueue,
                        authenticate: @escaping @Sendable (HTTPRequest) -> String? = { _ in "anonymous" }) throws -> HTTPListener {
-        let base = issuer ?? "http://\(host):\(port)"
-        return try HTTPServer.listen(host: host, port: port, queue: queue, respond: { [self] r in
-            await route(r, issuer: base, authenticate: authenticate) ?? .json(["error": "not found"], 404)
+        // Port 0 takes a free port: the card names the port the listener got, which is known once it is listening.
+        let base = OSAllocatedUnfairLock(initialState: issuer ?? "http://\(host):\(port)")
+        let listener = try HTTPServer.listen(host: host, port: port, queue: queue, respond: { [self] r in
+            await route(r, issuer: base.withLock { $0 }, authenticate: authenticate) ?? .json(["error": "not found"], 404)
         })
+        if issuer == nil, port == 0, let actual = listener.port { base.withLock { $0 = "http://\(host):\(actual)" } }
+        return listener
     }
 
     /// Starts the HTTP listener asynchronously and returns a handle for stopping it.
