@@ -25,9 +25,15 @@ final class ToolAgentTests: Base {
     }
 
     final class Recorder: SyncTracer {
-        let ends = Locked<[SpanEnd]>([])
-        func open(_ kind: String, _ name: String, _ attrs: SpanAttributes, parent: Int?, started: Double?) -> Int { ends.v.count + 1 }
-        func close(_ id: Int, _ end: SpanEnd) { ends.v.append(end) }
+        let kinds = Locked<[String]>([]), ends = Locked<[Int: SpanEnd]>([:])
+        func open(_ kind: String, _ name: String, _ attrs: SpanAttributes, parent: Int?, started: Double?) -> Int {
+            var n = 0
+            kinds.withValue { $0.append(kind); n = $0.count }
+            return n
+        }
+        func close(_ id: Int, _ end: SpanEnd) { ends.withValue { $0[id] = end } }
+        /// Ends of the spans of `kind`, in the order they were opened.
+        func ended(_ kind: String) -> [SpanEnd] { kinds.v.enumerated().filter { $0.element == kind }.compactMap { ends.v[$0.offset + 1] } }
         func push(_ id: Int) {}
         func pop() {}
         var current: Int? { nil }
@@ -74,8 +80,12 @@ final class ToolAgentTests: Base {
         XCTAssertEqual(llm.seen.v[2].messages.dropFirst(2).filter { $0.role == .user || $0.role == .assistant }.map(ToolAgent.text),
                        ["what is swift", "answer: OK: swift n=5", "bad"])              // the thread's history is replayed
         XCTAssertEqual(ToolAgent.text(llm.seen.v[3].messages.last!), "FAIL: missing argument 'q'")
-        XCTAssertEqual(tracer.ends.v.map(\.ok), [true, false])                          // a FAIL answer is a failed tool span
-        XCTAssertEqual(tracer.ends.v.last?.error, "missing argument 'q'")
+        XCTAssertEqual(tracer.ended("tool").map(\.ok), [true, false])                   // a FAIL answer is a failed tool span
+        XCTAssertEqual(tracer.ended("tool").last?.error, "missing argument 'q'")
+        XCTAssertEqual(tracer.kinds.v, ["agent", "llm", "tool", "llm", "agent", "llm", "tool", "llm"])  // each turn, model call and tool call
+        XCTAssertEqual(tracer.ended("llm").map { $0.usage["input"].int }, [4, 5, 4, 5])
+        XCTAssertEqual(tracer.ended("llm").first?.model, "m")
+        XCTAssertEqual(tracer.ended("agent").map(\.ok), [true, true])
         var zero = ToolAgent.Settings()
         zero.maxSteps = 0                                                                // clamped at use: one step, no trap
         do { _ = try await ToolAgent(name: "z", llm: llm, tools: [lookup], settings: zero).respond(AgentInput(text: "x", thread: "z")); XCTFail("answered") } catch {
@@ -84,6 +94,7 @@ final class ToolAgentTests: Base {
 
         let stuck = ToolAgent(name: "stuck", llm: llm, tools: [lookup], settings: .init(maxSteps: 1))
         do { _ = try await stuck.respond(AgentInput(text: "x", thread: "u")); XCTFail("answered") } catch {
+            XCTAssertEqual(error as? StepLimitExceeded, StepLimitExceeded(agent: "stuck", steps: 1))
             XCTAssertEqual("\(error)", "stuck: still calling tools after 1 steps")
         }
     }

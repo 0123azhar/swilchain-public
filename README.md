@@ -10,7 +10,7 @@ Swift tools 6.0 or later. MIT licensed ([LICENSE](LICENSE)); see [CONTRIBUTING.m
 of its URL, so products use `package: "swilchain-public"`.
 
 ```swift
-dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.2.0"))],
+dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.3.0"))],
 targets: [
     .executableTarget(name: "MyAgent", dependencies: [
         .product(name: "SwilChainCore", package: "swilchain-public"),
@@ -20,18 +20,42 @@ targets: [
 ]
 ```
 
-Pass an `HTTPLLM` or your own `LLM` to `ToolAgent`, then await `respond(_:)` with a message and conversation thread.
+Describe an agent by listing its parts; each module contributes its own components:
+
+```swift
+let researcher = try await ToolAgent(name: "researcher", llm: HTTPLLM(api: .anthropic, model: model, endpoint: url, keychainAccount: "anthropic")) {
+    Instructions("You are a researcher. Cite sources as [n].")
+    MCPServer("files", command: "npx", arguments: ["-y", "@modelcontextprotocol/server-filesystem", docs])
+    Retrieval(index, scopes: ["papers"])
+    History(conversations)
+    SubAgent(coder, description: "Writes and explains Swift code.")
+}
+let reply = try await researcher.respond(AgentInput(text: "How does the cache evict?", thread: "t-42"))
+```
+
+Building fails early (a server that does not start, duplicate tool names), `if`/`for`/`if #available` work inside the block,
+and your own components compose like SwiftUI views. See the DocC article *Declarative agents*. `ToolAgent(name:llm:tools:settings:…)`
+still takes the same parts directly.
+
+Guardrails listed in the block check the input, each tool call and tool answer, and the output. `agent.stream(input)` reports a
+turn as it runs (steps, text, tool calls and answers), and the tool calls of one model reply run in parallel.
+
+Middleware hooks into every model and tool call, for retries (`RetryPolicy`), logging (`LoggingMiddleware`) or your own `Hooks`.
+`TypedTool` takes a `Decodable` argument type and derives the schema the model sees. Each turn, model call and tool call is a span
+for SQLite, the unified log and Instruments (`OSLogTracer`), or any OpenTelemetry backend (`OpenTelemetryTracer`). `MockLLM`
+replays scripted replies in tests.
 
 | Products | Use |
 | --- | --- |
-| SwilChainCore, SwilChainHTTP | Messages, tools, model protocols and HTTP completion adapters |
+| SwilChainCore, SwilChainHTTP | Messages, tools, model protocols, the declarative builder and HTTP completion adapters |
+| SwilChainFoundationModels | Apple's on-device model as an `LLM` (macOS 26 and later; empty with older SDKs) |
 | SwilChainAgents, SwilChainBackends | Tool loops, routing, checkpointed graphs and CLI backend adapters |
-| SwilChainStore, SwilChainTrace | SQLite storage, graph checkpoints and spans |
+| SwilChainStore, SwilChainTrace | SQLite storage and graph checkpoints; spans to SQLite, OSLog or OpenTelemetry |
 | SwilChainRAG, SwilChainEmbed, SwilChainMemory | Scoped retrieval, optional Core ML embeddings and conversation history |
-| SwilChainTools, SwilChainMCP, SwilChainA2A | Workspace tools, MCP clients and servers, and remote agent conversations |
+| SwilChainTools, SwilChainMCP, SwilChainA2A | Workspace tools, MCP clients (stdio, Streamable HTTP) and servers, and remote agents |
 
-Examples: [tool agent](Examples/ToolAgent.swift), [RAG Q&A](Examples/RAG.swift), [MCP server](Examples/MCP.swift) and
-[A2A conversation](Examples/A2A.swift). In Xcode, open the package, select the **SwilChainCore** scheme and choose
+Examples: [streamed chat](Examples/Chat.swift), [tool agent](Examples/ToolAgent.swift), [multi-agent researcher](Examples/Declarative.swift), [RAG Q&A](Examples/RAG.swift),
+[MCP server](Examples/MCP.swift) and [A2A conversation](Examples/A2A.swift). In Xcode, open the package, select the **SwilChainCore** scheme and choose
 **Product → Build Documentation**. Changes are in the [changelog](CHANGELOG.md).
 
 ## Develop

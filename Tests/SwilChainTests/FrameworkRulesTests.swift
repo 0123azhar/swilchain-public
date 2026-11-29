@@ -12,12 +12,13 @@ enum FrameworkRules {
         "SwilChainAgents": ["SwilChainCore", "SwilChainBackends"], "SwilChainEmbed": ["SwilChainCore"], "SwilChainRAG": ["SwilChainCore", "SwilChainStore"],
         "SwilChainMemory": ["SwilChainCore"], "SwilChainTools": ["SwilChainCore"], "SwilChainMCP": ["SwilChainCore", "SwilChainTools", "SwilChainHTTP"],
         "SwilChainBackends": ["SwilChainCore"], "SwilChainHTTP": ["SwilChainCore"], "SwilChainA2A": ["SwilChainCore", "SwilChainHTTP", "SwilChainAgents"],
+        "SwilChainFoundationModels": ["SwilChainCore"],
     ]
     static let baseImports: Set<String> = ["Foundation", "Dispatch", "Darwin", "os"]
     /// System modules beyond Foundation, per target (the graph's "+ sqlite3 / CoreML / Accelerate / Network / CryptoKit").
     static let systemImports: [String: Set<String>] = [
         "SwilChainCore": ["CryptoKit"], "SwilChainStore": ["SQLite3"], "SwilChainEmbed": ["CoreML", "Accelerate"], "SwilChainRAG": ["Accelerate"],
-        "SwilChainHTTP": ["Network", "Security"],
+        "SwilChainHTTP": ["Network", "Security"], "SwilChainFoundationModels": ["FoundationModels"],
     ]
     /// Studio names a framework source may not use (`Config.` and `DB.` as whole names, so `SandboxConfig.` is fine).
     static let forbidden: [(String, NSRegularExpression)] = ["(?<![A-Za-z0-9_])Config\\.", "(?<![A-Za-z0-9_])DB\\.", "StudioCore", "\\.game-studio",

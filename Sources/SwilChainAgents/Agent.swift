@@ -43,10 +43,63 @@ public struct AgentOutput: Sendable {
     }
 }
 
+/// Progress of one streamed agent turn: model steps, text as it arrives, tool calls and their answers, then the output.
+public enum AgentEvent: Sendable {
+    /// Model call `n` of the turn (from 1) starts.
+    case step(Int)
+    /// Text of the model's reply as it arrives, in any step. Output guardrails have not seen it: show ``done(_:)``'s text as
+    /// the answer.
+    case textDelta(String)
+    /// A tool the model asked for starts. Calls from one reply may run at the same time.
+    case toolCall(ToolCall)
+    /// A tool's answer, as the model sees it (cut, and after guardrails). Calls from one reply may finish in any order.
+    case toolResult(call: ToolCall, result: String)
+    /// The turn's output, after output guardrails. Always the last event of a stream that does not throw.
+    case done(AgentOutput)
+}
+
+/// A turn that was still calling tools when it reached its agent's step limit (`ToolAgent.Settings.maxSteps`).
+public struct StepLimitExceeded: Error, CustomStringConvertible, Sendable, Equatable {
+    /// Name of the agent whose turn stopped.
+    public var agent: String
+    /// Model calls the turn made.
+    public var steps: Int
+
+    /// Describes a turn that ran out of steps.
+    public init(agent: String, steps: Int) {
+        self.agent = agent
+        self.steps = steps
+    }
+
+    /// "<agent>: still calling tools after <steps> steps".
+    public var description: String { "\(agent): still calling tools after \(steps) steps" }
+}
+
 /// An actor guards its own state, but it is reentrant across awaits. A caller that needs one turn at a time (A2A) serialises turns itself.
 public protocol Agent: Actor {
     /// Stable name used to identify and route to this agent.
     nonisolated var name: String { get }
     /// Handles one turn in the input's conversation and returns the reply.
     func respond(_ input: AgentInput) async throws -> AgentOutput
+    /// Handles one turn like ``respond(_:)``, reporting its progress as it happens. The stream ends with ``AgentEvent/done(_:)``
+    /// or throws what `respond` would throw. Stopping iteration cancels the turn.
+    nonisolated func stream(_ input: AgentInput) -> AsyncThrowingStream<AgentEvent, Error>
+}
+
+extension Agent {
+    /// The default stream: one ``AgentEvent/done(_:)`` with the output of ``respond(_:)``.
+    public nonisolated func stream(_ input: AgentInput) -> AsyncThrowingStream<AgentEvent, Error> {
+        agentEvents { c in c.yield(.done(try await self.respond(input))) }
+    }
+}
+
+/// A stream that `body` feeds, finished when `body` returns or throws and cancelled when its consumer stops listening.
+func agentEvents(_ body: @escaping @Sendable (AsyncThrowingStream<AgentEvent, Error>.Continuation) async throws -> Void)
+    -> AsyncThrowingStream<AgentEvent, Error> {
+    AsyncThrowingStream { c in
+        let task = Task {
+            do { try await body(c); c.finish() } catch { c.finish(throwing: error) }
+        }
+        c.onTermination = { _ in task.cancel() }
+    }
 }
