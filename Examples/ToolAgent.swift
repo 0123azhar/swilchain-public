@@ -1,5 +1,5 @@
-@_spi(Internal) import SwilChainAgents
-@_spi(Internal) import SwilChainCore
+import SwilChainAgents
+import SwilChainCore
 
 /// Gives a model one local tool and asks it to convert a temperature.
 func convertTemperature(using model: any LLM) async throws -> AgentOutput {

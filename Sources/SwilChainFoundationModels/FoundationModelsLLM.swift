@@ -15,10 +15,12 @@ import os
 ///
 /// Text, structured output (`outputSchema`) and tool calls are supported; images, stop sequences, `effort` and `model` are
 /// ignored, and usage is reported as zero. `toolChoice` `.none` and `.tool(name)` limit the tools offered, but no choice can
-/// force a call. `stream` delivers only the final `done` event. Each tool step replays the turn from its prompt. A completion
-/// whose task is cancelled before it opens a session, including during the model's availability query, throws
-/// `CancellationError` and never reaches the model. Once the model is running, FoundationModels decides how a cancellation
-/// ends the call. A completion throws when the model is unavailable on this Mac (Apple Intelligence off, or the model not
+/// force a call. `stream` delivers only the final `done` event. Each tool step replays the turn from its prompt.
+///
+/// A completion checks for cancellation twice: when it starts and immediately after the model's availability query, which
+/// can take seconds. A task cancelled by either check throws `CancellationError` and never reaches the model. After the
+/// second check, FoundationModels decides how a cancellation ends the call; cancelling during live inference is not
+/// verified. A completion throws when the model is unavailable on this Mac (Apple Intelligence off, or the model not
 /// downloaded yet).
 @available(macOS 26.0, *)
 public struct FoundationModelsLLM: LLM {

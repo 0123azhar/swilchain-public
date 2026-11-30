@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Examples use plain imports: the six files in `Examples` import only public products, so each can be copied into a
+  consumer package as is. Before, they imported `@_spi(Internal)`, which a consumer does not need for these calls.
 - Retrieval vectors follow their passage's text: `SQLiteRetriever` stores an embedding only while its passage still has the
   text that was embedded. Before, a document updated or removed while one of its passages was being embedded (after the index
   commit, before the vector write) could have the old text's vector stored on the new passage, because SQLite gives the new
@@ -109,8 +111,8 @@
   now throws `CancellationError` before it opens a session. Before, it ran the model, or on a Mac without the model it threw
   the unavailable error after the availability check, which took about 5 seconds here. A completion cancelled during that
   check also throws `CancellationError` and opens no session. Before, it went on to the model, or threw the unavailable
-  error. How a cancellation ends a model that is already running is up to FoundationModels. The docs now say that `toolChoice`
-  cannot force a call and that `stream` delivers only the final event.
+  error. These are the only two checks: how a cancellation ends a model that is already running is up to FoundationModels
+  and is not verified. The docs now say that `toolChoice` cannot force a call and that `stream` delivers only the final event.
 - CI: the macOS 15 job also builds the tests with warnings as errors (two tests awaited the synchronous
   `HTTPServer.listen(answer:)`), builds and runs `Tests/Consumer`, a client that uses plain imports only, and names each
   failed test with its first assertion, or the test that was running when the process stopped. A macOS 26 job records the

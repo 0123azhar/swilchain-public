@@ -1,6 +1,6 @@
-@_spi(Internal) import SwilChainCore
-@_spi(Internal) import SwilChainMCP
-@_spi(Internal) import SwilChainTools
+import SwilChainCore
+import SwilChainMCP
+import SwilChainTools
 
 /// Call `serve()` on the returned server to handle newline-delimited JSON-RPC on standard input.
 func makeGreetingServer() -> MCPToolServer {
