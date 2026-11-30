@@ -9,7 +9,7 @@ It is the framework azarga's Studio is built on.
 Swift tools 6.0 or later; apps deploy to macOS 14 and later. MIT licensed ([LICENSE](LICENSE)); see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). SwiftPM names the package after the last part
 of its URL, so products use `package: "swilchain-public"`.
 
-The latest release is **0.3.1**. Your package must target macOS 14 or later: without `platforms:`, SwiftPM assumes an older
+The latest release is **0.3.2**. Your package must target macOS 14 or later: without `platforms:`, SwiftPM assumes an older
 macOS and refuses SwilChain's products. `platforms:` goes after `name:` and before `dependencies:`. Name every product you
 import. A complete `Package.swift`:
 
@@ -20,7 +20,7 @@ import PackageDescription
 let package = Package(
     name: "MyAgent",
     platforms: [.macOS(.v14)],
-    dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.3.1"))],
+    dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.3.2"))],
     targets: [
         .executableTarget(name: "MyAgent", dependencies: [
             .product(name: "SwilChainCore", package: "swilchain-public"),
