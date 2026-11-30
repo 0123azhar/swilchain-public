@@ -69,6 +69,11 @@ try await tracer.flush()
 let exportedSpans = await exported.spans
 expect(exportedSpans == 1, "telemetry flush exported \(exportedSpans) spans")
 
+// The built-in web downloader with a client-chosen User-Agent, and the stored default, both usable as a WebTools.Fetch.
+let ownAgent: WebTools.Fetch = WebTools.httpFetch(userAgent: "Smoke/1")
+let stockAgent: WebTools.Fetch = WebTools.httpFetch
+_ = (WebTools(fetch: ownAgent), WebTools(fetch: stockAgent), WebDocumentLoader(approvedDomains: { [] }, userAgent: "Smoke/1"))
+
 // One public type from each remaining product, so a product that stops exporting it fails to build here.
 let linked: [Any.Type] = [A2AServer.self, ClaudeCodeBackend.self, CoreMLEmbedder.self, HTTPServer.self, MCPClient.self,
                           RetrieverMemory.self, AgentTerm.self, SQLiteCheckpointer.self]

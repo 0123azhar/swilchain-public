@@ -6,9 +6,18 @@ import Foundation
 public final class WebTools: Sendable {
     /// Downloads the contents of a URL and returns its HTTP status and body.
     public typealias Fetch = @Sendable (String) throws -> (status: Int, data: Data)
-    /// A plain GET with a browser-like Accept header.
-    public static let httpFetch: Fetch = {
-        try Http.request($0, headers: ["User-Agent": "Mozilla/5.0 (Macintosh) GameStudio/1", "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"], timeout: 25)
+    /// A plain GET with a browser-like Accept header, sent as `Mozilla/5.0 (Macintosh) GameStudio/1`.
+    ///
+    /// Use ``httpFetch(userAgent:)`` to keep this downloader and send another `User-Agent`.
+    public static let httpFetch: Fetch = WebTools.httpFetch(userAgent: "Mozilla/5.0 (Macintosh) GameStudio/1")
+
+    /// The built-in downloader (a GET with a browser-like Accept header and a 25-second timeout) sending `userAgent`.
+    ///
+    /// ```swift
+    /// let web = WebTools(fetch: WebTools.httpFetch(userAgent: "MyAgent/2.1 (+https://example.com/bot)"))
+    /// ```
+    public static func httpFetch(userAgent: String) -> Fetch {
+        { try Http.request($0, headers: ["User-Agent": userAgent, "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"], timeout: 25) }
     }
     @_spi(Internal) public static let defaultSearchURL = "https://html.duckduckgo.com/html/?q="
 

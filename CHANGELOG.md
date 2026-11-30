@@ -1,5 +1,21 @@
 # SwilChain changelog
 
+## Unreleased
+
+### Added
+
+- `WebTools.httpFetch(userAgent:)` returns the built-in web downloader (same Accept header and 25-second timeout) sending the
+  given `User-Agent`, so a client can choose its own without writing a fetcher. `WebTools.httpFetch` and the `WebTools()` default
+  still send `Mozilla/5.0 (Macintosh) GameStudio/1`.
+
+### Changed
+
+- Documentation only: `WebDocumentLoader.init` documents its default `User-Agent` (`swilchain-rag/0.1`, unchanged) and that a
+  custom `fetch` does not use it, and `AgentTerm` no longer describes itself as Studio's. The term_* tool descriptions that MCP
+  listings advertise are unchanged.
+
+- Documented the release acceptance criteria, the decision to move 0.3.1 into maintenance, and the conditions for reopening work.
+
 ## 0.3.1
 
 ### Fixed

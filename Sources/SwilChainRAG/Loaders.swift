@@ -101,6 +101,9 @@ public struct WebDocumentLoader: Sendable {
     let fetch: @Sendable (String) throws -> Data
 
     /// Checks domains at load time and optionally uses a custom fetch operation.
+    ///
+    /// The built-in downloader sends `userAgent` as the `User-Agent` header (default `swilchain-rag/0.1`). A custom `fetch`
+    /// replaces that downloader, so it sends its own headers and `userAgent` is not used.
     public init(approvedDomains: @escaping @Sendable () -> [String], userAgent: String = "swilchain-rag/0.1",
                 fetch: (@Sendable (String) throws -> Data)? = nil) {
         self.approvedDomains = approvedDomains
