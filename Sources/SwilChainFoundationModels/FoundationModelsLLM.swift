@@ -18,9 +18,9 @@ import os
 /// force a call. `stream` delivers only the final `done` event. Each tool step replays the turn from its prompt.
 ///
 /// A completion checks for cancellation twice: when it starts and immediately after the model's availability query, which
-/// can take seconds. A task cancelled by either check throws `CancellationError` and never reaches the model. After the
-/// second check, FoundationModels decides how a cancellation ends the call; cancelling during live inference is not
-/// verified. A completion throws when the model is unavailable on this Mac (Apple Intelligence off, or the model not
+/// can take seconds. If the task is cancelled by either check, the completion throws `CancellationError` and never reaches
+/// the model, whatever the query answered. After the second check, FoundationModels decides how a cancellation ends the
+/// call; cancelling during live inference is not verified. A completion throws when the model is unavailable on this Mac (Apple Intelligence off, or the model not
 /// downloaded yet).
 @available(macOS 26.0, *)
 public struct FoundationModelsLLM: LLM {
