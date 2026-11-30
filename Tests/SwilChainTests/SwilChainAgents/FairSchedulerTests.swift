@@ -27,4 +27,25 @@ final class FairSchedulerTests: Base {
         XCTAssertEqual(ran.withLock { $0 }.sorted(), ["test-job-1", "test-job-3"])
         XCTAssertEqual(try Blocking.wait { await s.reap() }, 2)
     }
+
+    // The ordering behind the Thread Sanitizer reports of 2026-11-30: waitAll runs on one worker thread of the scheduler's
+    // queue, and a job that ends then hops back to complete on another worker thread. Repeated so it occurs on every run.
+    // The accesses are serialized by the queue, but TSan sees no ordering between jobs on a DispatchSerialQueue executor;
+    // .github/tsan-suppressions.txt covers FairScheduler for that reason.
+    func testWaitAllReturnsAfterEachRoundOfJobsHasFinished() throws {
+        let s = FairScheduler(maxParallel: 2, threadPrefix: "round-job-")
+        for round in 0..<400 {
+            let gate = DispatchSemaphore(value: 0), finished = Locked(0)
+            let jobs = [Job(id: 2 * round, group: "a"), Job(id: 2 * round + 1, group: "b")]
+            let started = try Blocking.wait { try await s.tick({ _ in jobs }, claim: { _ in true }, starting: { _ in }) { _ in
+                _ = gate.wait(timeout: .now() + 5)
+                finished.withValue { $0 += 1 }
+            } }
+            XCTAssertEqual(started, jobs, "round \(round)")
+            gate.signal(); gate.signal()
+            try Blocking.wait { await s.waitAll() }
+            XCTAssertEqual(finished.v, 2, "round \(round): waitAll returned before its jobs finished")
+            XCTAssertEqual(try Blocking.wait { await s.busy }, [:], "round \(round)")
+        }
+    }
 }
