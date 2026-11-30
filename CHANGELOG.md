@@ -1,5 +1,19 @@
 # SwilChain changelog
 
+## 0.3.1
+
+### Fixed
+
+- `SQLiteRetriever.embedPending(limit:)` embeds the passages it selected with the same model instance that selected them. In
+  0.3.0 it asked the embedder provider again before embedding; if that second lookup returned nil, it reported the passages
+  as tried without calling any model and stored no vectors.
+- README: the install example is now a complete `Package.swift` with `platforms: [.macOS(.v14)]`. Without it, a new package
+  defaults to an older macOS and SwiftPM refuses SwilChain's products ("requires minimum platform version 14.0").
+- `SwilChainCore` compiles against the macOS 14 SDK. In 0.3.0 it failed in Swift 6 mode because `os.Logger` is not
+  `Sendable` in that SDK; `Middleware.swift` now imports `os` with `@preconcurrency`. All 13 targets and the README example
+  compile with Swift 6.4.2 and the macOS 14.4 SDK, with warnings as errors. Nothing has yet been built or run on a macOS 14
+  host.
+
 ## 0.3.0
 
 ### Upgrading from 0.2.0

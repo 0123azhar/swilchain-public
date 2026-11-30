@@ -31,6 +31,15 @@ private struct PausingEmbedder: Embedder {
     }
 }
 
+/// ConceptEmbedder's vectors under "concept-1", counting each call.
+private final class CountingEmbedder: Embedder {
+    let id = "concept-1", calls = Locked(0)
+    func embed(_ text: String, query: Bool) -> [Float]? {
+        calls.withValue { $0 += 1 }
+        return ConceptEmbedder().embed(text, query: query)
+    }
+}
+
 final class RetrievalUpdateTests: Base {
     /// The corpus: sources in insertion order, so document ids 1...5.
     static let corpus: [(scope: String, source: String, kind: String, text: String)] = [
@@ -205,5 +214,25 @@ final class RetrievalUpdateTests: Base {
         XCTAssertEqual(try rag.embedPending(), 3)                                                        // two old vectors and the failure
         XCTAssertEqual(try rag.embedPending(), 1)                                                        // the failure again
         XCTAssertEqual(try vectors(db), ["docs/a.md concept-2 current", "docs/a.md concept-2 current"])
+    }
+
+    // embedPending selects its pending passages with one model and embeds them with that same model: a provider that returns
+    // nil on a later lookup (the model was unloaded meanwhile) cannot make it count a passage it never tried.
+    func testEmbedPendingEmbedsWithTheModelItSelectedWith() throws {
+        let model = CountingEmbedder(), lookups = Locked<Int?>(nil)       // nil: no model; then the model on the first lookup only
+        let (db, rag) = open("once.db") {
+            var first = false
+            lookups.withValue { n in first = n == 0; n = n.map { $0 + 1 } }
+            return first ? model : nil
+        }
+        XCTAssertEqual(try rag.upsert(scope: "app", source: "docs/a.md", text: "# A\n\nThe game writes a checkpoint.", kind: "doc"), .added(1))
+        lookups.v = 0
+        let tried = try rag.embedPending()
+        XCTAssertEqual(tried, 1)
+        XCTAssertEqual(model.calls.v, 1, "embedPending returned \(tried) after \(model.calls.v) model calls")
+        XCTAssertEqual(try vectors(db), ["docs/a.md concept-1 current"])
+        lookups.v = 0                                                      // the same model is available again
+        XCTAssertEqual(try rag.embedPending(), 0)
+        XCTAssertEqual(model.calls.v, 1)
     }
 }
