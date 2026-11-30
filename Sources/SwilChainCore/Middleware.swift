@@ -3,7 +3,7 @@
 // calls. Guardrails run after middleware on tool calls and answers, so a guardrail always has the last word. Hooks run in the
 // order listed; a hook that throws fails the turn.
 import Foundation
-import os
+@preconcurrency import os
 
 /// What an agent does after a model call fails.
 public enum ErrorRecovery: Sendable, Equatable {

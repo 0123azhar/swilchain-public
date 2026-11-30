@@ -298,6 +298,11 @@ public final class SQLiteRetriever: SyncDocumentIndex {
     /// can be reused by the new passage) gets none from this call.
     @_spi(Internal) public func embed(_ passages: [(passage: Int, text: String)]) {
         guard !passages.isEmpty, let e = vectors.embedder() else { return }
+        embed(passages, with: e)
+    }
+
+    /// Store `e`'s vector for each passage, under the same guard as `embed(_:)`.
+    private func embed(_ passages: [(passage: Int, text: String)], with e: any Embedder) {
         for p in passages {
             guard let v = e.embed(p.text, query: false) else { continue }
             _ = try? db.blobPut("INSERT OR REPLACE INTO rag_vec(vec, chunk, doc_id, model) SELECT ?, rowid, doc_id, ? FROM rag_fts WHERE rowid=? AND text=?",
@@ -313,7 +318,7 @@ public final class SQLiteRetriever: SyncDocumentIndex {
     public func embedPending(limit: Int = 200_000) throws -> Int {
         guard let e = vectors.embedder() else { return 0 }
         let rows = try db.q("SELECT f.rowid id, f.text FROM rag_fts f LEFT JOIN rag_vec v ON v.chunk=f.rowid WHERE v.chunk IS NULL OR v.model<>? LIMIT ?", e.id, limit)
-        embed(rows.map { ($0["id"].int, $0["text"].s) })
+        embed(rows.map { ($0["id"].int, $0["text"].s) }, with: e)   // the model that selected them, not a second lookup
         return rows.count
     }
 
