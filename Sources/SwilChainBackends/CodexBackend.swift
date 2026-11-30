@@ -44,11 +44,12 @@ public struct CodexBackend: SyncAgentBackend {
         if let role = spec.mcpRole {
             let m = host.mcpCommand(role: role, project: spec.project, run: spec.workId, actor: "agent:\(spec.role)@\(name)")
             let envToml = m.env.sorted { $0.key < $1.key }.map { "\($0.key)=\(J($0.value).dump())" }.joined(separator: ", ")
-            opts += ["-c", "mcp_servers.studio.command=\(J(m.command).dump())", "-c", "mcp_servers.studio.args=\(J(m.args).dump())",
-                     "-c", "mcp_servers.studio.env={\(envToml)}",
+            let server = "mcp_servers.\(try m.checkedServerName())"
+            opts += ["-c", "\(server).command=\(J(m.command).dump())", "-c", "\(server).args=\(J(m.args).dump())",
+                     "-c", "\(server).env={\(envToml)}",
                      // exec has nobody to answer approval prompts; the host's server already limits tools per role and audits each call
-                     "-c", "mcp_servers.studio.default_tools_approval_mode=\"approve\""]
-            for x in host.extraMCPServers() {
+                     "-c", "\(server).default_tools_approval_mode=\"approve\""]
+            for x in host.extraMCPServers() where "mcp_servers.\(x["id"].s)" != server {   // the host's own server keeps its name
                 let k = "mcp_servers.\(x["id"].s)"
                 if !x["url"].s.isEmpty { opts += ["-c", "\(k).url=\(x["url"].dump())"] }
                 else { opts += ["-c", "\(k).command=\(x["command"].dump())", "-c", "\(k).args=\(x["args"].dump())"] }

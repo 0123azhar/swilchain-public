@@ -25,7 +25,10 @@ final class FakeHost: BackendHost, RunObserver, @unchecked Sendable {
     func binary(_ backend: String) -> String { "/fake/\(backend)" }
     func settings(_ backend: String) -> BackendSettings { settingsValue }
     func nativeTools(_ spec: RunSpec) -> Set<String> { Set(spec.tools) }
-    func mcpCommand(role: String, project: String, run: Int?, actor: String) -> MCPLaunch { MCPLaunch(command: "srv", args: [role], env: [:]) }
+    var serverName: String?                                      // nil: the pre-0.3.2 three-argument MCPLaunch, as existing hosts build it
+    func mcpCommand(role: String, project: String, run: Int?, actor: String) -> MCPLaunch {
+        serverName.map { MCPLaunch(command: "srv", args: [role], env: [:], serverName: $0) } ?? MCPLaunch(command: "srv", args: [role], env: [:])
+    }
     func extraMCPServers() -> [JSON] { extra }
     func isCancelled(_ run: Int?) throws -> Bool { cancelled }
     func activity(_ run: Int, _ line: String) { signals.append("activity \(line)") }

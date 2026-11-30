@@ -7,6 +7,18 @@
 - `WebTools.httpFetch(userAgent:)` returns the built-in web downloader (same Accept header and 25-second timeout) sending the
   given `User-Agent`, so a client can choose its own without writing a fetcher. `WebTools.httpFetch` and the `WebTools()` default
   still send `Mozilla/5.0 (Macintosh) GameStudio/1`.
+- `MCPLaunch.serverName` names the host's tool server for every CLI backend: Claude Code's `--mcp-config` key and
+  `--allowedTools` entry, Codex's `mcp_servers.<name>` keys and Gemini's settings, and so the qualified tool names models see and
+  runs record (`mcp__<name>__<tool>`). New overloads `MCPLaunch(command:args:env:serverName:)`,
+  `CLIStream.run(…hostServer:…)` and `StreamSummary.line(_:hostServer:)` take the name. The 0.3.1 signatures remain and use
+  `MCPLaunch.defaultServerName` (`studio`), so existing hosts, transcripts and activity lines are unchanged. A name other than 1–32 lowercase letters, digits and hyphens fails the run before the CLI starts with
+  `invalid MCP server name "<name>": use 1-32 lowercase letters, digits and hyphens`.
+
+### Fixed
+
+- An extra MCP server whose id equals the host's server name is left out. Before, it replaced the host's server for Claude Code
+  and Gemini and added a second, conflicting set of `mcp_servers.studio` keys for Codex.
+- Activity lines drop the host's `mcp__<name>__` prefix only at the start of a Claude Code tool name, not anywhere in it.
 
 ### Changed
 
