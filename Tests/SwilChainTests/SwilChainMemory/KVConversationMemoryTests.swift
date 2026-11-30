@@ -66,4 +66,48 @@ final class KVConversationMemoryTests: Base {
         let turns = try await first.history("t")
         XCTAssertEqual(turns.compactMap { Int($0.text) }.sorted(), Array(0..<20))
     }
+
+    func sqliteMemory(limit: Int, sessionTTL: Double = 100) -> KVConversationMemory {
+        let db = SQLiteDatabase(path: { [tmp] in Files.join(tmp, "history.db") }) { c in
+            guard c.exec("CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT)") else { throw SwilError.runtime(c.errorMessage) }
+        }
+        return KVConversationMemory(store: db, limit: limit, sessionTTL: sessionTTL)
+    }
+
+    // Each check opens the SQLite file again: metadata of every JSON type and the record's other keys are kept, the newest
+    // `limit` turns stay (exactly `limit` is not cut; 0 keeps none) and a session is resumable for less than `sessionTTL`.
+    func testHistoryMetadataAndRetentionBoundariesSurviveReopening() throws {
+        let meta: JSON = ["provider": "claude", "tokens": 12, "cost": 0.25, "tools": ["read", "edit"], "flags": ["ok": true]]
+        try sqliteMemory(limit: 3).update("t") { $0["provider"] = "codex" }
+        try sqliteMemory(limit: 3).append("t", [ChatTurn(role: "user", text: "q1", at: 1, metadata: meta)])
+        try sqliteMemory(limit: 3).append("t", [ChatTurn(role: "assistant", text: "a1", at: 2), ChatTurn(role: "user", text: "q2", at: 3)])
+        XCTAssertEqual(try sqliteMemory(limit: 3).history("t").map(\.text), ["q1", "a1", "q2"])
+        XCTAssertEqual(try sqliteMemory(limit: 3).history("t").first?.metadata, meta)
+        try sqliteMemory(limit: 3).append("t", [ChatTurn(role: "assistant", text: "a2", at: 4)])
+        XCTAssertEqual(try sqliteMemory(limit: 3).history("t").map(\.text), ["a1", "q2", "a2"])
+        try sqliteMemory(limit: 3).append("t", (5...9).map { ChatTurn(role: "user", text: "m\($0)", at: Double($0)) })
+        XCTAssertEqual(try sqliteMemory(limit: 3).history("t").map(\.text), ["m7", "m8", "m9"])
+        try sqliteMemory(limit: 3).setSession("t", id: "s1", backend: "claude", at: 1000)
+        try sqliteMemory(limit: 0).append("t", [ChatTurn(role: "user", text: "x", at: 10)])
+        XCTAssertEqual(try sqliteMemory(limit: 0).history("t").count, 0)
+        XCTAssertEqual(try sqliteMemory(limit: 3).record("t")["provider"], "codex")
+        XCTAssertEqual(try sqliteMemory(limit: 3).resumeId("t", backend: "claude", now: 1099.5), "s1")
+        XCTAssertNil(try sqliteMemory(limit: 3).resumeId("t", backend: "claude", now: 1100))                   // at the TTL: expired
+        try sqliteMemory(limit: 3).setSession("t", id: nil, backend: "claude", at: 1001)
+        XCTAssertNil(try sqliteMemory(limit: 3).session("t"))
+    }
+
+    func testConcurrentAppendsPastTheLimitKeepExactlyTheLimit() async throws {
+        let first = sqliteMemory(limit: 5), second = sqliteMemory(limit: 5)
+        _ = try await first.history("t")
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 0..<20 {
+                group.addTask { try await (i.isMultiple(of: 2) ? first : second).append("t", [ChatTurn(role: "user", text: String(i), at: Double(i))]) }
+            }
+            try await group.waitForAll()
+        }
+        let texts = try await sqliteMemory(limit: 5).history("t").map(\.text)
+        XCTAssertEqual(texts.count, 5)
+        XCTAssertEqual(Set(texts).count, 5)
+    }
 }

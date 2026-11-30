@@ -41,7 +41,9 @@ public final class RetrieverMemory: SyncMemory {
                                 revision: "", sdk: "", ttlDays: ttl).map(String.init) ?? ""
     }
 
-    /// Items have the document id as `id` and `source` in their metadata.
+    /// Items have the document id as `id` and `source` in their metadata. Up to `k` items in `rank`'s order: injection suspects
+    /// and texts already listed are skipped before counting, so the overfetched candidates take their places, and the first
+    /// item that would go over `maxChars` ends the list.
     public func recall(_ query: String, scope: String, k: Int, maxChars: Int) async throws -> [MemoryItem] {
         guard k > 0, maxChars > 0 else { return [] }
         let hits = try await index.search(RetrievalQuery(text: query, scopes: scopes(scope), k: k + max(0, overfetch), kinds: [kind]))
@@ -54,7 +56,8 @@ public final class RetrieverMemory: SyncMemory {
                        metadata: ["source": J(d.source), "injection_suspect": .bool(d.injectionSuspect)])
         }
         var out: [MemoryItem] = [], used = 0, seen = Set<String>()
-        for it in rank(items).prefix(k) where !it.metadata["injection_suspect"].truthy {
+        for it in rank(items) where !it.metadata["injection_suspect"].truthy {     // filtered before the cut to k, so overfetch fills it
+            if out.count >= k { break }
             if !seen.insert(it.text).inserted { continue }
             if used + it.text.count > maxChars { break }          // over the budget: left out, never cut
             out.append(it)

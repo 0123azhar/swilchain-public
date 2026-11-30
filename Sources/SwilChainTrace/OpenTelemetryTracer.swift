@@ -15,6 +15,9 @@ import Foundation
 /// try await tracer.flush()                                                 // before the process exits
 /// ```
 ///
+/// Batches are exported one at a time, in the order their spans ended, so at most `maxQueue` spans wait and at most
+/// `batchSize` are being exported.
+///
 /// A span opened without a parent, or under a span this tracer does not know, starts a trace; spans opened under it join that
 /// trace. Spans carry the OpenTelemetry GenAI attributes: `gen_ai.operation.name` (`invoke_agent`, `chat`, `execute_tool`),
 /// `gen_ai.agent.name`, `gen_ai.tool.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model` and
@@ -37,6 +40,17 @@ public actor OpenTelemetryTracer: Tracer {
     var open: [Int: Open] = [:]
     var queue: [JSON] = []
     var timer: Task<Void, Never>?
+    /// The task exporting batches one after another, while there is something to send.
+    var sender: Task<Void, Never>?
+    /// Spans ever queued: the span queued `n`th has sequence number `n`. The queue holds the last `queue.count` of them.
+    var queued = 0
+    /// The sequence numbers of the batch being exported.
+    var exporting: ClosedRange<Int>?
+    /// The sender also sends a batch smaller than `batchSize` while its first span's number is at most this.
+    var drainThrough = 0
+    /// Flush calls waiting until no span up to `through` is queued or exporting, with the first export error among their spans.
+    var flushes: [Int: (through: Int, error: Error?, done: CheckedContinuation<Void, Error>)] = [:]
+    var lastFlush = 0
     /// Spans lost to a full queue or a failed export.
     public private(set) var dropped = 0
 
@@ -67,45 +81,97 @@ public actor OpenTelemetryTracer: Tracer {
     public func closeSpan(_ id: Int, _ end: SpanEnd) {
         guard let o = open.removeValue(forKey: id) else { return }
         queue.append(span(o, end))
+        queued += 1
         if queue.count > maxQueue {
             dropped += queue.count - maxQueue
             queue.removeFirst(queue.count - maxQueue)
+            settleFlushes()
         }
         if queue.count >= batchSize {
-            Task { try? await self.sendBatch() }
+            startSender()
         } else if timer == nil {
             let interval = flushInterval
             timer = Task {
                 try? await Task.sleep(for: interval)
-                await self.timerFired()
+                if !Task.isCancelled { self.timerFired() }   // flush cancelled it: a later span waits for its own timer
             }
         }
     }
 
-    /// Sends every waiting span; throws the first export error. The spans of a failed batch are dropped.
+    /// Returns once every span that ended before the call has been exported or dropped, including a batch that was already
+    /// being exported. Spans that end during the call are sent as usual but are not waited for. Throws the first export error
+    /// among the batches it waited for, after the rest were sent; the spans of a failed batch are dropped.
+    ///
+    /// Cancelling the calling task makes `flush` stop waiting and throw `CancellationError`, whether or not an export has
+    /// started. The spans are still sent: an export that is running is not cancelled.
     public func flush() async throws {
         timer?.cancel()
         timer = nil
-        while !queue.isEmpty { try await sendBatch() }
+        let through = queued
+        drainThrough = max(drainThrough, through)
+        startSender()
+        if sent(through: through) { return }
+        lastFlush += 1
+        let id = lastFlush
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled { return done.resume(throwing: CancellationError()) }
+                flushes[id] = (through, nil, done)
+            }
+        } onCancel: {
+            Task { await self.cancelFlush(id) }
+        }
     }
 
     /// Spans ended and not yet sent.
     public var waiting: Int { queue.count }
 
-    func timerFired() async {
+    func timerFired() {
         timer = nil
-        while !queue.isEmpty { try? await sendBatch() }
+        drainThrough = max(drainThrough, queued)
+        startSender()
     }
 
-    func sendBatch() async throws {
-        let batch = Array(queue.prefix(batchSize))
-        guard !batch.isEmpty else { return }
-        queue.removeFirst(batch.count)
-        do { try await export(body(batch)) } catch {
-            dropped += batch.count
-            throw error
+    func startSender() {
+        guard sender == nil, nextBatch() != nil else { return }
+        sender = Task { await self.send() }
+    }
+
+    /// The batch to send next: `batchSize` waiting spans, or fewer when a flush or the timer asked for them.
+    func nextBatch() -> [JSON]? {
+        guard !queue.isEmpty, queue.count >= batchSize || queued - queue.count + 1 <= drainThrough else { return nil }
+        return Array(queue.prefix(batchSize))
+    }
+
+    /// Exports batches one at a time until none is due.
+    func send() async {
+        while let batch = nextBatch() {
+            let first = queued - queue.count + 1
+            queue.removeFirst(batch.count)
+            exporting = first...(first + batch.count - 1)
+            do { try await export(body(batch)) } catch {
+                dropped += batch.count
+                for (id, f) in flushes where f.through >= first && f.error == nil { flushes[id]?.error = error }
+            }
+            exporting = nil
+            settleFlushes()
+        }
+        sender = nil
+    }
+
+    /// Whether no span numbered up to `through` is queued or being exported.
+    func sent(through: Int) -> Bool {
+        (exporting.map { $0.lowerBound > through } ?? true) && (queue.isEmpty || queued - queue.count + 1 > through)
+    }
+
+    func settleFlushes() {
+        for (id, f) in flushes where sent(through: f.through) {
+            flushes[id] = nil
+            if let error = f.error { f.done.resume(throwing: error) } else { f.done.resume() }
         }
     }
+
+    func cancelFlush(_ id: Int) { flushes.removeValue(forKey: id)?.done.resume(throwing: CancellationError()) }
 
     /// The OTLP request body for `spans`.
     func body(_ spans: [JSON]) -> JSON {

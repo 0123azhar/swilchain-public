@@ -77,6 +77,10 @@ public final class StateGraph: Sendable {
     /// Run from `start` until a node finishes the run, and return the final state. The position is saved after every step,
     /// so a finished step never runs again. A step that throws `.awaitingApproval` is saved first (its state may hold the
     /// request), then the error is rethrown; any other error rethrows without a save, so the step runs again on resume.
+    /// A save that throws ends the run with its error, so the step it would have saved also runs again. A step therefore
+    /// replays whenever it did not finish and get saved (it threw, the run was cancelled or the process stopped while it ran,
+    /// or its save failed), from its start: a node whose work reaches outside the state (sends a message, charges a card)
+    /// must make that work idempotent. This run has no task to cancel; a node stops it by throwing.
     public func run(thread: Int, from start: Checkpoint, attrs: SpanAttributes) throws -> JSON {
         let cp = try syncCheckpointer()
         guard let tracer = tracer as? any SyncTracer else { throw SwilError.runtime("workflow tracer is async: run the graph with await") }
@@ -126,9 +130,13 @@ extension StateGraph {
     }
 
     /// Async `run`: the same saves, routes and errors as the synchronous one. Sync nodes run via Blocking.run, inside the step span.
+    /// A cancelled run starts no more steps: the step in progress runs on, its checkpoint is saved if it finishes, and the run
+    /// then throws `CancellationError`. A node that throws when it sees the cancellation (an agent turn does) is not saved and
+    /// runs again on resume. Sync nodes cannot see the cancellation, so a cycle of them also ends at the next step.
     public func run(thread: Int, from start: Checkpoint, attrs: SpanAttributes) async throws -> JSON {
         var state = start.state, next = start.next
         while !next.isEmpty {
+            try Task.checkCancellation()                   // checked before each step, after the previous one was saved
             guard let step = steps[next] else { throw SwilError.runtime("unknown workflow step \(next)") }
             let cell = OSAllocatedUnfairLock(initialState: state)
             do {

@@ -41,12 +41,12 @@ public actor AgentTerm {
         }
 
         func take(_ limit: Int) -> (String, Int32?) {
-            let sc = screen
-            var rows = (min(mark, sc.totalRows)..<sc.totalRows).map { sc.text(row: $0).cut(300) }
+            let sc = screen, base = sc.dropped               // `mark` counts all output; rows dropped from the scrollback shift the screen's
+            var rows = (min(max(0, mark - base), sc.totalRows)..<sc.totalRows).map { sc.text(row: $0).cut(300) }
             while rows.last == "" { rows.removeLast() }
-            mark = max(mark, sc.scrollback.count + (code == nil ? sc.y : sc.rows))
-            let n = max(5, min(limit, 200))
-            if rows.count > n { rows = rows.prefix(5) + ["… \(rows.count - n) lines omitted …"] + rows.suffix(n - 5) }
+            mark = max(mark, base + sc.scrollback.count + (code == nil ? sc.y : sc.rows))
+            let n = max(5, min(limit, 200)), head = min(5, n - 5)   // the first lines for context, but never fewer than 5 of the last
+            if rows.count > n { rows = rows.prefix(head) + ["… \(rows.count - n) lines omitted …"] + rows.suffix(n - head) }
             return (rows.joined(separator: "\n"), code)
         }
     }
@@ -89,16 +89,18 @@ public actor AgentTerm {
             return "OK: still running as session \(s.id) after \(Int(now() - s.started))s. term_read waits for more output, term_write types into it, term_stop ends it."
                 + (out.isEmpty ? "" : "\n" + out)
         }
-        sessions.removeValue(forKey: s.id)
+        let first = sessions.removeValue(forKey: s.id) != nil   // another read waiting on the same exit has already logged it
         let hint = out.contains("sandbox_apply: Operation not permitted") ? "\n(hint: this command starts its own sandbox; swift needs --disable-sandbox here)" : ""
-        log("🖥 exit \(code) · \(Int(now() - s.started))s" + (code == 0 ? "" : "\n" + out.lines.suffix(8).joined(separator: "\n")))
+        if first { log("🖥 exit \(code) · \(Int(now() - s.started))s" + (code == 0 ? "" : "\n" + out.lines.suffix(8).joined(separator: "\n"))) }
         return "\(code == 0 ? "OK" : "FAIL"): exit \(code)" + (out.isEmpty ? "" : "\n" + out) + hint
     }
 
-    /// Run a shell command in the app's folder and wait up to `wait` seconds for it to finish.
+    /// Run a shell command in the app's folder and wait up to `wait` seconds for it to finish. A caller cancelled before the
+    /// launch starts nothing. Cancelled during the wait, the wait ends at once and the command stays a session to read or stop.
     public func run(_ command: String, wait: Double = 60, lines: Int = 40) async -> String {
         let cmd = command.trimmed
         if cmd.isEmpty { return "FAIL: empty command" }
+        if Task.isCancelled { return "FAIL: cancelled; the command was not started" }
         if sessions.count >= Self.maxSessions { return "FAIL: \(Self.maxSessions) sessions are already running; term_stop one first" }
         let id = nextId
         nextId += 1

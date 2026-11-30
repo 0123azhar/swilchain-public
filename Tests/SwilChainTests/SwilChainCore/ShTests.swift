@@ -87,6 +87,41 @@ final class ShTests: Base {
         XCTAssertTrue(Sh.run(["/bin/echo", "x"], cancellation: Sh.CancellationToken()).ok)
     }
 
+    // An already-cancelled token still launched the command, which ran until the first 50 ms poll killed it.
+    func testAlreadyCancelledRunNeverStarts() {
+        let token = Sh.CancellationToken(), marker = Files.join(tmp, "began")
+        token.cancel()
+        let r = Sh.run(["/bin/sh", "-c", "touch \"$1\"; sleep 5", "sh", marker], cancellation: token)
+        XCTAssertEqual(r.code, -9)
+        usleep(200_000)
+        XCTAssertFalse(Files.exists(marker), "a cancelled run started its command")
+    }
+
+    // Sh.stream and LineProc never closed their pipe ends: 2 and 6 descriptors per failed launch, 1 and 2 per finished run.
+    func testStreamAndLineProcClosePipesAfterFailureAndExit() {
+        func openFDs() -> Int { (0..<4096).filter { fcntl(Int32($0), F_GETFD) != -1 }.count }
+        let missing = Files.join(tmp, "missing")
+        let cases: [(String, () -> Void)] = [
+            ("Sh.stream launch failure", { XCTAssertEqual(Sh.stream(["/bin/echo"], cwd: missing, timeout: 5) { _ in }.result.code, 127) }),
+            ("Sh.stream exit", { XCTAssertEqual(Sh.stream(["/bin/echo", "x"], timeout: 5) { _ in }.result.out, "x\n") }),
+            ("LineProc launch failure", { XCTAssertNil(LineProc(["/bin/echo"], cwd: missing)) }),
+            ("LineProc exit", {
+                guard let p = LineProc(["/bin/cat"]) else { return XCTFail("cat did not start") }
+                p.write("x\n"); p.closeInput()
+                guard case .line("x") = p.next(timeout: 5), case .eof = p.next(timeout: 5) else { return XCTFail("cat did not echo") }
+                XCTAssertEqual(p.wait(timeout: 5), 0)
+            }),
+        ]
+        for (name, run) in cases {
+            run()
+            let before = openFDs()
+            for _ in 0..<20 { run() }
+            let end = now() + 5                                    // reader threads close their ends as they finish
+            while openFDs() - before >= 10, now() < end { usleep(50_000) }
+            XCTAssertLessThan(openFDs() - before, 10, "\(name) leaked \(openFDs() - before) descriptors over 20 runs")
+        }
+    }
+
     func testChildIsReapedWhenRunReturns() throws {
         // A zombie still answers kill(pid, 0); a reaped pid does not.
         for _ in 0..<10 {

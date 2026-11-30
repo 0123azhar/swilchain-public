@@ -242,7 +242,6 @@ public struct Rx: Sendable {
         return p
     }
 
-    /// Run to completion. A missing binary is exit code 127, a timeout 124.
     @_spi(Internal) public final class CancellationToken: Sendable {
         private let value = OSAllocatedUnfairLock(initialState: false)
         @_spi(Internal) public init() {}
@@ -250,6 +249,8 @@ public struct Rx: Sendable {
         var isCancelled: Bool { value.withLock { $0 } }
     }
 
+    /// Run to completion. A missing binary is exit code 127, a timeout 124. Cancelling `cancellation` kills the process tree
+    /// (exit code -9); a token already cancelled never starts the command and also gives -9.
     @discardableResult
     @_spi(Internal) public static func run(_ args: [String], cwd: String? = nil, env: [String: String]? = nil, input: String? = nil, timeout: Double = 1800, cancellation: CancellationToken? = nil) -> ShResult {
         // The pool matters on long-lived threads (the app's Worker): without it the pipes' file handles are never released.
@@ -257,6 +258,7 @@ public struct Rx: Sendable {
     }
 
     private static func runPooled(_ args: [String], cwd: String?, env: [String: String]?, input: String?, timeout: Double, cancellation: CancellationToken?) -> ShResult {
+        if cancellation?.isCancelled == true { return ShResult(code: -SIGKILL, out: "", err: "") }   // the code a cancelled run reports
         guard let p = make(args, cwd: cwd, env: env) else { return ShResult(code: 127, out: "", err: "\(args.first ?? "?"): command not found") }
         let o = Pipe(), e = Pipe()
         let i: Pipe? = input == nil ? nil : Pipe()
@@ -301,7 +303,10 @@ public struct Rx: Sendable {
         p.standardOutput = o
         p.standardError = o
         p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return (ShResult(code: 127, out: "", err: "OSError: \(error.localizedDescription)"), false) }
+        do { try p.run() } catch {
+            try? o.fileHandleForReading.close(); try? o.fileHandleForWriting.close()   // nothing else closes a pipe that was never used
+            return (ShResult(code: 127, out: "", err: "OSError: \(error.localizedDescription)"), false)
+        }
         try? o.fileHandleForWriting.close()                    // only the child keeps the write end, so EOF arrives when it exits
         struct Shared { var buf = Data(), last = now(), eof = false }
         let shared = OSAllocatedUnfairLock(initialState: Shared()), out = o.fileHandleForReading
@@ -311,6 +316,7 @@ public struct Rx: Sendable {
                 shared.withLock { if d.isEmpty { $0.eof = true } else { $0.buf.append(d); $0.last = now() } }
                 if d.isEmpty { break }
             }
+            try? out.close()                                   // a grandchild holding the pipe keeps this thread, and the handle, alive
         }
         var all = "", pending = Data(), killed = false, stalled = false
         let t0 = now()
@@ -386,7 +392,10 @@ public struct Rx: Sendable {
         p.standardInput = inPipe
         p.standardOutput = outPipe
         p.standardError = errPipe
-        do { try p.run() } catch { return nil }
+        do { try p.run() } catch {                             // nothing else closes the six ends of pipes that were never used
+            for pipe in [inPipe, outPipe, errPipe] { try? pipe.fileHandleForReading.close(); try? pipe.fileHandleForWriting.close() }
+            return nil
+        }
         let out = outPipe.fileHandleForReading, err = errPipe.fileHandleForReading
         Thread.detachNewThread { [weak self] in
             var buf = Data()
@@ -401,6 +410,7 @@ public struct Rx: Sendable {
             }
             if !buf.isEmpty { self?.push(String(decoding: buf, as: UTF8.self)) }
             self?.push(nil)
+            try? out.close()
         }
         Thread.detachNewThread { [weak self] in
             while true {
@@ -411,8 +421,11 @@ public struct Rx: Sendable {
                 me.errText = (me.errText + String(decoding: d, as: UTF8.self)).tail(4000)
                 me.cond.unlock()
             }
+            try? err.close()
         }
     }
+
+    deinit { try? inPipe.fileHandleForWriting.close() }       // a caller that never called closeInput()
 
     private func push(_ line: String?) {
         cond.lock()

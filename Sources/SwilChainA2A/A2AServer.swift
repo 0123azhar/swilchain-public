@@ -4,7 +4,8 @@
 // Methods: SendMessage, GetTask, ListTasks, CancelTask (v0.3: message/send, tasks/get, tasks/cancel). No streaming or push.
 // A text message is one agent turn; turns run one at a time on one consumer task, at most `maxWaiting` unfinished. A data part
 // {"tool": NAME, "args": {...}} runs one host tool at once (when the host gives `tool`). SendMessage waits up to `waitCap` seconds;
-// a longer turn comes back WORKING and the caller polls GetTask. A new contextId starts a fresh conversation (AgentInput.fresh).
+// a longer turn comes back WORKING and the caller polls GetTask. The agent keeps one conversation and its thread is the contextId:
+// a turn continues it only when its client and contextId are the previous turn's, otherwise it starts fresh (AgentInput.fresh).
 // Tasks belong to the client that sent them; the A2ATaskStore keeps them within its retention.
 import Foundation
 import os
@@ -84,10 +85,20 @@ public struct A2ACard: Sendable {
 }
 
 /// Serves one agent over A2A, serializing its turns and tracking each client's tasks.
+///
+/// A task is `submitted` until its turn starts, then `working`, then `completed` or `failed`. A message that finds
+/// `maxWaiting` unfinished tasks is `rejected`. `CancelTask` cancels only a `submitted` task, whose turn then never starts.
+/// Only the client that sent a task can get, list, cancel or follow up on it; to any other client it does not exist.
+///
+/// The agent keeps one conversation. A turn continues it only when the same client sends it with the same contextId as
+/// the previous turn; any other turn starts fresh (`AgentInput.fresh`). The agent's `thread` is the contextId, so an agent
+/// that keeps a history per thread shares it with every client that names the same contextId.
+///
+/// Call `recover()` once when the server starts, before it serves.
 public final class A2AServer: Sendable {
     /// Bounds on queued turns and message size.
     public struct Limits: Sendable {
-        /// Maximum unfinished turns and maximum text length in characters.
+        /// Maximum unfinished turns of all clients together, and maximum text length in characters.
         public var maxWaiting: Int, maxText: Int
         /// Sets the queue capacity and message size limit.
         public init(maxWaiting: Int = 5, maxText: Int = 20_000) {
@@ -155,6 +166,8 @@ public final class A2AServer: Sendable {
     }
 
     /// The server (re)started: turns that were running in a previous process will never finish.
+    /// Fails every unfinished task with `Texts.restarted`, including any this process has already queued, so call it
+    /// before serving. A turn of the previous process that ends afterwards does not change the failed task.
     public func recover() async {
         let restarted = texts.restarted
         await store.mutate { s in
@@ -368,9 +381,12 @@ public final class A2AServer: Sendable {
             guard s["tasks"][id]["state"].s == "submitted" else { return nil }         // canceled while it waited
             s["tasks"][id]["state"] = "working"
             s["tasks"][id]["at"] = .double(now())
-            let fresh = s["context"].s != s["tasks"][id]["context"].s
-            s["context"] = s["tasks"][id]["context"]
-            var t = s["tasks"][id]; t["fresh"] = .bool(fresh)
+            var t = s["tasks"][id]
+            // Continue only the same client's conversation in the same context. A store written before `client` was kept has none.
+            let fresh = s["context"].s != t["context"].s || (s["client"].str ?? t["client"].s) != t["client"].s
+            s["context"] = t["context"]
+            s["client"] = t["client"]
+            t["fresh"] = .bool(fresh)
             return t
         }
         guard let t = started else { return }

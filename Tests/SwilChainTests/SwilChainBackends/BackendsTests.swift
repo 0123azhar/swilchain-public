@@ -13,26 +13,36 @@ final class FakeHost: BackendHost, RunObserver, @unchecked Sendable {
     var argsSeen: [[String]] = []
     var signals: [String] = []
     var slept: [Double] = []
+    var err = "", why = ""                                       // stderr tail and stop reason the fake process reports
+    var turns: [(lines: [String], code: Int32, err: String)] = []  // per-call transcripts, used in order before `lines`
+    var stdinSeen: [String] = []
+    var snapshot: JSON?                                          // what `afterRun` reports (Codex usage reading)
+    var extra: [JSON] = []
+    var cancelled = false
+    var onStream: (([String]) throws -> Void)?                   // sees the argv while the turn's temporary files exist
     var settingsValue = BackendSettings(models: ["standard": "m-std"], efforts: ["standard": "high"], retry: (2, 5, 60), pool: "fake")
 
     func binary(_ backend: String) -> String { "/fake/\(backend)" }
     func settings(_ backend: String) -> BackendSettings { settingsValue }
     func nativeTools(_ spec: RunSpec) -> Set<String> { Set(spec.tools) }
     func mcpCommand(role: String, project: String, run: Int?, actor: String) -> MCPLaunch { MCPLaunch(command: "srv", args: [role], env: [:]) }
-    func extraMCPServers() -> [JSON] { [] }
-    func isCancelled(_ run: Int?) throws -> Bool { false }
+    func extraMCPServers() -> [JSON] { extra }
+    func isCancelled(_ run: Int?) throws -> Bool { cancelled }
     func activity(_ run: Int, _ line: String) { signals.append("activity \(line)") }
     var observer: RunObserver { self }
     func stream(_ args: [String], stdin: String, cwd: String, timeoutS: Double, run: Int?,
                 onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
         argsSeen.append(args)
-        for l in lines { try onLine(l) }
-        return (code, "", "")
+        stdinSeen.append(stdin)
+        try onStream?(args)
+        let t = turns.isEmpty ? (lines: lines, code: code, err: err) : turns.removeFirst()
+        for l in t.lines { try onLine(l) }
+        return (t.code, why, t.err)
     }
     func sleep(_ seconds: Double) { slept.append(seconds) }
     func rateLimit(_ backend: String, _ info: JSON) throws -> Bool { signals.append("rateLimit \(backend)"); return false }
     func throttled(_ backend: String, resetsAt: Double?, _ why: String) throws { signals.append("throttled \(backend)") }
-    func afterRun(_ backend: String) throws -> JSON? { nil }
+    func afterRun(_ backend: String) throws -> JSON? { signals.append("afterRun \(backend)"); return snapshot }
     func simulatedPool(_ pool: String, backend: String) { signals.append("pool \(pool)") }
     func simulatedReading(_ pool: String, usedPct: Double, resetsAt: Double, note: String) throws { signals.append("reading \(pool) \(usedPct)") }
 }

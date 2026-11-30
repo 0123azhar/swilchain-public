@@ -1,8 +1,9 @@
 // Apple's on-device model (FoundationModels, macOS 26 and later) as an LLM. A LanguageModelSession runs tools itself, but an
 // LLM hands tool calls back to its agent. So each offered tool is bridged by a stand-in (ToolStandIn) that stops the session at
 // the first call it has no result for, and that call is returned. The agent runs it and asks again; the next request replays the
-// turn's prompt, and the stand-ins answer calls whose name and arguments they now have results for. Every step re-runs the turn
-// from its prompt, which costs time on device but no money; greedy sampling in `options` keeps replayed calls stable.
+// turn's prompt, and the stand-ins answer the calls it replays: the n-th call with a given name and arguments gets the result of
+// the n-th such call, so a repeated call still reaches the agent. Every step re-runs the turn from its prompt, which costs time on
+// device but no money; greedy sampling in `options` keeps replayed calls stable.
 // Compiled only with an SDK that has FoundationModels; elsewhere the module is empty.
 #if canImport(FoundationModels)
 import Foundation
@@ -13,8 +14,12 @@ import os
 /// Apple's on-device foundation model as an `LLM`.
 ///
 /// Text, structured output (`outputSchema`) and tool calls are supported; images, stop sequences, `effort` and `model` are
-/// ignored, and usage is reported as zero. A completion throws when the model is unavailable on this Mac (Apple Intelligence
-/// off, or the model not downloaded yet).
+/// ignored, and usage is reported as zero. `toolChoice` `.none` and `.tool(name)` limit the tools offered, but no choice can
+/// force a call. `stream` delivers only the final `done` event. Each tool step replays the turn from its prompt. A completion
+/// whose task is cancelled before it opens a session, including during the model's availability query, throws
+/// `CancellationError` and never reaches the model. Once the model is running, FoundationModels decides how a cancellation
+/// ends the call. A completion throws when the model is unavailable on this Mac (Apple Intelligence off, or the model not
+/// downloaded yet).
 @available(macOS 26.0, *)
 public struct FoundationModelsLLM: LLM {
     /// The system model that answers.
@@ -22,16 +27,27 @@ public struct FoundationModelsLLM: LLM {
     /// Generation options; a request's `temperature` and `maxTokens` override theirs.
     public let options: GenerationOptions
     public var id: String { "apple:foundation-models" }
+    /// `model.availability`; tests replace it.
+    let availability: @Sendable () -> SystemLanguageModel.Availability
 
     /// Answers with `model`. Pass options with greedy sampling for tool loops that replay the same calls.
     public init(model: SystemLanguageModel = .default, options: GenerationOptions = GenerationOptions()) {
+        self.init(model: model, options: options) { model.availability }
+    }
+
+    init(model: SystemLanguageModel = .default, options: GenerationOptions = GenerationOptions(),
+         availability: @escaping @Sendable () -> SystemLanguageModel.Availability) {
         self.model = model
         self.options = options
+        self.availability = availability
     }
 
     /// One completion: the final text, or the tool calls the model asked for that have no result yet.
     public func complete(_ request: CompletionRequest) async throws -> Completion {
-        if case .unavailable(let reason) = model.availability {
+        try Task.checkCancellation()                   // the first availability query can take seconds
+        let availability = availability()
+        try Task.checkCancellation()                   // cancelled during the query: no session, whatever it answered
+        if case .unavailable(let reason) = availability {
             throw SwilError.runtime("Apple Foundation Models are unavailable: \(reason)")
         }
         let turn = try FoundationModelsTurn(request.messages)
@@ -42,7 +58,8 @@ public struct FoundationModelsLLM: LLM {
         case .tool(let name): offered = request.tools.filter { $0.name == name }
         case .auto, .required: offered = request.tools
         }
-        let tools = try offered.map { try ToolStandIn(spec: $0, known: turn.known, calls: calls) }
+        let known = OSAllocatedUnfairLock(initialState: turn.known)
+        let tools = try offered.map { try ToolStandIn(spec: $0, known: known, calls: calls) }
         let session = LanguageModelSession(model: model, tools: tools, transcript: turn.transcript(tools: tools))
         var options = self.options
         if let t = request.temperature { options.temperature = t }
@@ -70,8 +87,8 @@ struct FoundationModelsTurn {
     var instructions: String
     var history: [Transcript.Entry] = []
     var prompt: String
-    /// ToolStandIn.key(name, arguments) → result text.
-    var known: [String: String] = [:]
+    /// ToolStandIn.key(name, arguments) → result texts, in the order of the calls.
+    var known: [String: [String]] = [:]
 
     init(_ messages: [Message]) throws {
         guard let last = messages.lastIndex(where: { $0.role == .user }) else { throw SwilError.value("the request has no user message") }
@@ -102,11 +119,12 @@ struct FoundationModelsTurn {
                 history.append(.toolOutput(Transcript.ToolOutput(id: id, toolName: names[id] ?? "", segments: [Self.segment(Self.text(m))])))
             }
         }
-        var calls: [String: ToolCall] = [:]
+        var calls: [ToolCall] = [], results: [String: String] = [:]
         for m in messages[(last + 1)...] {
-            for c in m.toolCalls { calls[c.id] = c }
-            if m.role == .tool, let id = m.toolCallId, let c = calls[id] { known[ToolStandIn.key(c.name, c.arguments)] = Self.text(m) }
+            calls += m.toolCalls
+            if m.role == .tool, let id = m.toolCallId { results[id] = Self.text(m) }
         }
+        for c in calls { if let r = results[c.id] { known[ToolStandIn.key(c.name, c.arguments), default: []].append(r) } }
     }
 
     /// The instructions entry (with the tools' definitions) followed by the history.
@@ -131,7 +149,7 @@ struct FoundationModelsTurn {
     }
 }
 
-/// Stands in for an agent's tool inside a session: answers a call it has the result for, else records the call and stops.
+/// Stands in for an agent's tool inside a session: answers a replayed call with its result, else records the call and stops.
 @available(macOS 26.0, *)
 struct ToolStandIn: FoundationModels.Tool {
     typealias Arguments = GeneratedContent
@@ -140,10 +158,11 @@ struct ToolStandIn: FoundationModels.Tool {
     struct Stop: Error {}
 
     let name: String, description: String, parameters: GenerationSchema
-    let known: [String: String]
+    /// Results not replayed yet, shared by the session's stand-ins.
+    let known: OSAllocatedUnfairLock<[String: [String]]>
     let calls: OSAllocatedUnfairLock<[ToolCall]>
 
-    init(spec: ToolSpec, known: [String: String], calls: OSAllocatedUnfairLock<[ToolCall]>) throws {
+    init(spec: ToolSpec, known: OSAllocatedUnfairLock<[String: [String]]>, calls: OSAllocatedUnfairLock<[ToolCall]>) throws {
         name = spec.name
         description = spec.description
         parameters = try GenerationSchema(root: FoundationModelsSchema.dynamic(spec.inputSchema.json, name: spec.name), dependencies: [])
@@ -153,12 +172,18 @@ struct ToolStandIn: FoundationModels.Tool {
 
     func call(arguments: GeneratedContent) async throws -> String {
         let args = JSON.parse(arguments.jsonString) ?? [:]
-        if let result = known[Self.key(name, args)] { return result }
+        let key = Self.key(name, args)
+        let result: String? = known.withLock { k in
+            guard let first = k[key]?.first else { return nil }
+            k[key]?.removeFirst()
+            return first
+        }
+        if let result { return result }
         calls.withLock { $0.append(ToolCall(id: "call_" + UUID().uuidString.lowercased(), name: name, arguments: args)) }
         throw Stop()
     }
 
-    /// Calls match on name and canonical (sorted-key) arguments.
+    /// Calls match on name and canonical (sorted-key) arguments, in order.
     static func key(_ name: String, _ args: JSON) -> String { name + "\u{0}" + args.dump() }
 }
 

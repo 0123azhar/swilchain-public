@@ -1,9 +1,10 @@
-// MCPClient: concurrent calls matched by id; a late reply never answers the next request.
+// MCPClient: concurrent calls matched by id; a late reply never answers the next request. tools/list pages are followed to the
+// end; a failed initialize stops the server.
 @_spi(Internal) import SwilChainStore
 @_spi(Internal) import SwilChainBackends
 @_spi(Internal) import SwilChainTools
 @_spi(Internal) import SwilChainHTTP
-@_spi(Internal) import SwilChainMCP
+@testable @_spi(Internal) import SwilChainMCP
 @_spi(Internal) import SwilChainRAG
 @_spi(Internal) import SwilChainMemory
 @_spi(Internal) import SwilChainAgents
@@ -36,5 +37,144 @@ final class MCPClientTests: Base {
         let replies = try await (one, two)
         XCTAssertEqual(replies.0.s, "one")
         XCTAssertEqual(replies.1.s, "two")
+    }
+
+    /// A transport serving `pages` by cursor ("" for the first), recording each tools/list request's params.
+    static func paged(_ pages: Locked<[String: JSON]>, _ seen: Locked<[JSON]>) -> MCPClient.Transport {
+        { msg in
+            seen.withValue { $0.append(msg["params"]) }
+            return ["jsonrpc": "2.0", "id": msg["id"], "result": pages.v[msg["params"]["cursor"].s] ?? [:]]
+        }
+    }
+
+    func testToolListingFollowsCursorsAndCachesTheCompleteList() async throws {
+        let pages = Locked<[String: JSON]>(["": ["tools": [["name": "a"]], "nextCursor": "c1"], "c1": ["tools": [["name": "b"]]]])
+        let seen = Locked<[JSON]>([])
+        let client = MCPClient("paged", client: "test") { throw SwilError.value("no process") }
+        await client.setTransport(Self.paged(pages, seen))
+        let first = try await client.remoteTools().map(\.name), again = try await client.remoteTools().map(\.name)
+        XCTAssertEqual(first, ["a", "b"])
+        XCTAssertEqual(again, ["a", "b"])
+        XCTAssertEqual(seen.v, [[:], ["cursor": "c1"]])                       // the second listing came from the cache
+        // One page and an empty nextCursor both end the listing.
+        pages.v = ["": ["tools": [["name": "only"]], "nextCursor": ""]]
+        await client.reset()
+        let single = try await client.remoteTools().map(\.name)
+        XCTAssertEqual(single, ["only"])
+    }
+
+    func testARepeatedCursorFailsTheListingAndCachesNothing() async throws {
+        let pages = Locked<[String: JSON]>(["": ["tools": [["name": "a"]], "nextCursor": "c1"], "c1": ["tools": [["name": "b"]], "nextCursor": "c1"]])
+        let seen = Locked<[JSON]>([])
+        let client = MCPClient("paged", client: "test") { throw SwilError.value("no process") }
+        await client.setTransport(Self.paged(pages, seen))
+        do {
+            _ = try await client.remoteTools()
+            XCTFail("listed a looping cursor")
+        } catch { XCTAssertEqual("\(error)", "paged repeated tools/list cursor c1") }
+        XCTAssertEqual(seen.v.count, 2)
+        pages.v["c1"] = ["tools": [["name": "b"]]]
+        let fixed = try await client.remoteTools().map(\.name)
+        XCTAssertEqual(fixed, ["a", "b"])
+        XCTAssertEqual(seen.v.count, 4)                                       // started again from the first page
+    }
+
+    func testAPageWithoutAToolsListFailsTheListingAndCachesNothing() async throws {
+        let pages = Locked<[String: JSON]>(["": ["tools": [["name": "a"]], "nextCursor": "two"], "two": [:]])
+        let seen = Locked<[JSON]>([])
+        let client = MCPClient("paged", client: "test") { throw SwilError.value("no process") }
+        await client.setTransport(Self.paged(pages, seen))
+        do {
+            _ = try await client.tools()
+            XCTFail("listed a page without tools")
+        } catch { XCTAssertEqual("\(error)", "paged answered tools/list without a tools list") }
+        pages.v["two"] = ["tools": [["name": "b"]]]
+        let all = try await client.remoteTools().map(\.name)
+        XCTAssertEqual(all, ["a", "b"])
+        pages.v = ["": ["tools": []]]                                        // an empty tools list is a valid listing
+        await client.reset()
+        let none = try await client.remoteTools().map(\.name)
+        XCTAssertEqual(none, [])
+    }
+
+    /// A stdio server numbered by $SERVER that appends each message it receives ("<method> [cursor]") to $LOG/server-<n>.log.
+    /// Page one is s<n>-first with cursor c<n>; any cursor, its own or not, gets s<n>-last.
+    static let cursorPeer = """
+    import json, os, sys
+    n = os.environ['SERVER']
+    log = open(os.path.join(os.environ['LOG'], 'server-' + n + '.log'), 'a', buffering=1)
+    for line in sys.stdin:
+        m = json.loads(line)
+        c = (m.get('params') or {}).get('cursor')
+        log.write(m['method'] + (' ' + c if c else '') + '\\n')
+        if 'id' not in m: continue
+        if m['method'] == 'initialize': r = {'protocolVersion': '2025-06-18'}
+        elif c is None: r = {'tools': [{'name': 's' + n + '-first'}], 'nextCursor': 'c' + n}
+        else: r = {'tools': [{'name': 's' + n + '-last'}]}
+        print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': r}), flush=True)
+    """
+
+    func testAServerThatStopsAfterItsCursorWasCheckedIsReplacedFromPageOne() async throws {
+        // Server 1 answers page one, then stops after the client checked its session for cursor c1 and before c1 is sent.
+        let launches = Locked(0), stopped = Locked(false), dir = tmp
+        let client = MCPClient("local", client: "test") {
+            launches.withValue { $0 += 1 }
+            return ("/usr/bin/python3", ["-u", "-c", Self.cursorPeer], ["SERVER": "\(launches.v)", "LOG": dir])
+        }
+        await client.setBeforeCursorPage { server in
+            guard let server, !stopped.v else { return }
+            stopped.v = true
+            server.terminate()
+            server.waitUntilExit()                                           // a start() from here on launches server 2
+        }
+        let names = try await client.remoteTools().map(\.name)
+        func received(_ n: Int) -> [String] {
+            ((try? String(contentsOfFile: "\(dir)/server-\(n).log", encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        XCTAssertEqual(received(1), ["initialize", "notifications/initialized", "tools/list"])
+        XCTAssertEqual(received(2), ["initialize", "notifications/initialized", "tools/list", "tools/list c2"])
+        XCTAssertEqual(names, ["s2-first", "s2-last"])
+        XCTAssertEqual(launches.v, 2)
+    }
+
+    func testAFailedInitializeStopsTheServerAndTheNextRequestStartsAgain() async throws {
+        // The first server refuses initialize and stays running. Every server sends a request of its own that reuses the client's id
+        // before the reply.
+        let peer = """
+        import json, os, sys
+        for line in sys.stdin:
+            m = json.loads(line)
+            if 'id' not in m: continue
+            if m['method'] == 'initialize' and os.environ.get('FAIL'):
+                print(json.dumps({'id': m['id'], 'error': {'code': -32603, 'message': 'no init %d' % os.getpid()}}), flush=True)
+                continue
+            print(json.dumps({'id': m['id'], 'method': 'ping'}), flush=True)
+            print(json.dumps({'id': m['id'], 'result': m['method']}), flush=True)
+        """
+        let launches = Locked(0)
+        let client = MCPClient("local", client: "test") {
+            launches.withValue { $0 += 1 }
+            return ("/usr/bin/python3", ["-u", "-c", peer], launches.v == 1 ? ["FAIL": "1"] : nil)
+        }
+        var message = ""
+        do {
+            _ = try await client.request("one", timeout: 5)
+            XCTFail("used a server that refused initialize")
+        } catch { message = "\(error)" }
+        XCTAssertTrue(message.hasPrefix("local: no init "), message)
+        let pid = try XCTUnwrap(Int32(message.split(separator: " ").last ?? ""))
+        let deadline = Date().addingTimeInterval(5)
+        while Self.alive(pid), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(Self.alive(pid), "the server that failed initialize is still running")
+        let reply = try await client.request("one", timeout: 5)
+        XCTAssertEqual(reply.s, "one")
+        XCTAssertEqual(launches.v, 2)
+    }
+
+    /// Whether `pid` is a live process (a zombie counts as gone).
+    static func alive(_ pid: Int32) -> Bool {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.size, mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return false }
+        return info.kp_proc.p_stat != SZOMB
     }
 }

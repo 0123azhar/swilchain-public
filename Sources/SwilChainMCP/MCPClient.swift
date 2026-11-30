@@ -22,6 +22,11 @@ public actor MCPClient {
     private var proc: Process?, input: FileHandle?, inbox = Inbox(), nextId = 1
     private let http: StreamableHTTP?
     private var httpReady = false
+    /// Sessions (HTTP) or server processes (stdio) initialized so far.
+    private var sessions = 0
+    /// Tests: runs with the stdio server's process after a tools/list cursor's session was checked, before the cursor is sent.
+    var beforeCursorPage: (@Sendable (Process?) -> Void)?
+    func setBeforeCursorPage(_ hook: (@Sendable (Process?) -> Void)?) { beforeCursorPage = hook }
     // Child process I/O can block. Each exchange stays on this dedicated executor through its reply.
     private let executor = DispatchSerialQueue(label: "swilchain.mcp.client")
     /// Serial executor for blocking subprocess I/O.
@@ -51,7 +56,8 @@ public actor MCPClient {
             buffer.append(data)
             while let end = buffer.firstIndex(of: 10) {
                 let line = buffer[..<end]
-                if let message = JSON.parse(String(decoding: line, as: UTF8.self)), let id = message["id"].optInt, id == waiting {
+                if let message = JSON.parse(String(decoding: line, as: UTF8.self)), let id = message["id"].optInt, id == waiting,
+                   message["method"].isNull {                    // a request of the server's own may reuse the number
                     reply = message
                 }
                 buffer.removeSubrange(...end)
@@ -100,9 +106,11 @@ public actor MCPClient {
         if let h = http {
             guard !httpReady else { return }
             reset()
-            _ = try send("initialize", Self.initialize(clientName), timeout: 30)
+            h.forgetSession()                                       // a new initialize never carries an old session's id
+            _ = try result(send("initialize", Self.initialize(clientName), timeout: 30))
             _ = try h.post(Self.initialized, timeout: 30)
             httpReady = true
+            sessions += 1
             return
         }
         if let p = proc, p.isRunning { return }
@@ -114,6 +122,8 @@ public actor MCPClient {
         if let env = env { p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 } }
         p.standardInput = inPipe
         p.standardOutput = outPipe
+        // A write to a server that has exited fails with EPIPE instead of raising SIGPIPE, which would end this process.
+        _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         p.standardError = FileHandle.nullDevice
         let reader = Inbox()
         outPipe.fileHandleForReading.readabilityHandler = { fh in
@@ -129,8 +139,16 @@ public actor MCPClient {
         proc = p
         input = inPipe.fileHandleForWriting
         reset()
-        _ = try send("initialize", Self.initialize(clientName), timeout: 30)
+        do { _ = try result(send("initialize", Self.initialize(clientName), timeout: 30)) } catch {
+            // A server that did not initialize is stopped, so the next request starts a new one instead of using it.
+            if p.isRunning { p.terminate() }
+            try? input?.close()
+            input = nil
+            proc = nil
+            throw error
+        }
         input?.write(Data((Self.initialized.dump() + "\n").utf8))
+        sessions += 1
     }
 
     static func initialize(_ client: String) -> JSON {
@@ -143,7 +161,11 @@ public actor MCPClient {
         nextId += 1
         let msg: JSON = ["jsonrpc": "2.0", "id": .int(id), "method": J(method), "params": params]
         if let t = transport { return try t(msg) }
-        if let h = http { return try h.post(msg, timeout: timeout) ?? [:] }
+        if let h = http {
+            do { return try h.post(msg, timeout: timeout) ?? [:] } catch is StreamableHTTP.Timeout {
+                throw SwilError.value("\(label) did not answer \(method) within \(Int(timeout))s")
+            }
+        }
         inbox.expect(id)
         try input?.write(contentsOf: Data((msg.dump() + "\n").utf8))
         return try inbox.take(label: label, method: method, timeout: timeout)
@@ -158,16 +180,59 @@ public actor MCPClient {
             try start()
             r = try send(method, params, timeout: timeout)
         }
-        if let e = r["error"]["message"].str { throw SwilError.value("\(label): \(e)") }
-        return r["result"]
+        return try result(r)
     }
 
-    /// Discovers the server's advertised tool definitions.
+    /// The result of a JSON-RPC reply, or its error as `<label>: <message>`.
+    private func result(_ reply: JSON) throws -> JSON {
+        if let e = reply["error"]["message"].str { throw SwilError.value("\(label): \(e)") }
+        return reply["result"]
+    }
+
+    /// Discovers the server's advertised tool definitions, following `nextCursor` through every page. Only a complete listing
+    /// is cached. A cursor the server already sent, or a page without a `tools` list, fails the listing. A listing that a new
+    /// session or server process interrupts starts over from the first page, once.
     public func tools() throws -> [JSON] {
         if let t = listedTools, transport != nil || httpReady || proc?.isRunning == true { return t }
-        let t = try request("tools/list")["tools"].arr
-        listedTools = t
-        return t
+        var all: [JSON] = [], seen: Set<String> = [], cursor: String?, session = sessions, restarted = false
+        func startOver() throws {                                   // a cursor belongs to its session: list again from page one
+            if restarted { throw SwilError.value("\(label) started a new session again while listing tools") }
+            restarted = true
+            all = []
+            seen = []
+            cursor = nil
+        }
+        while true {
+            let page: JSON
+            if let c = cursor {
+                // The cursor is checked against, and sent to, one prepared session. Nothing in between starts another, so a
+                // replacement never receives it: a stopped or expired session makes the listing start over from page one.
+                if transport == nil { try start() }
+                if sessions != session {
+                    try startOver()
+                    continue
+                }
+                beforeCursorPage?(proc)
+                do { page = try result(send("tools/list", ["cursor": J(c)], timeout: 120)) } catch is StreamableHTTP.SessionExpired {
+                    httpReady = false
+                    try startOver()
+                    continue
+                } catch where transport == nil && http == nil && proc?.isRunning != true {
+                    try startOver()                                 // the stdio server stopped before it answered
+                    continue
+                }
+            } else {
+                page = try request("tools/list")                    // page one may go to a new session or server
+                session = sessions
+            }
+            guard case .array(let tools) = page["tools"] else { throw SwilError.value("\(label) answered tools/list without a tools list") }
+            all += tools
+            cursor = page["nextCursor"].str.flatMap { $0.isEmpty ? nil : $0 }
+            guard let c = cursor else { break }
+            if !seen.insert(c).inserted { throw SwilError.value("\(label) repeated tools/list cursor \(c.cut(80))") }
+        }
+        listedTools = all
+        return all
     }
 
     /// Call one tool; returns its text and whether the server marked it as an error.
@@ -219,10 +284,13 @@ extension MCPRemoteTool {
 
 /// MCP's Streamable HTTP transport, client side: each message is a POST answered with JSON, or with an SSE stream that carries
 /// the reply. The session id the server assigns is sent back on every later request. An exchange blocks its thread, the
-/// client's own executor, as a stdio exchange does.
+/// client's own executor, as a stdio exchange does. It ends at the reply, even when the server keeps the stream open, and fails
+/// with Timeout when no reply arrives within the request's timeout, however many other events the stream carries.
 final class StreamableHTTP: Sendable {
     /// HTTP 404 to a request that carried a session id: the server forgot the session.
     struct SessionExpired: Error {}
+    /// No reply within the request's timeout.
+    struct Timeout: Error {}
 
     let url: URL
     let headers: @Sendable () -> [String: String]
@@ -233,6 +301,9 @@ final class StreamableHTTP: Sendable {
         self.url = url
         self.headers = headers
     }
+
+    /// Stops sending the current session id, before a new initialize.
+    func forgetSession() { sessionId.withLock { $0 = nil } }
 
     /// The reply that carries `msg`'s id, or nil for a notification.
     func post(_ msg: JSON, timeout: Double) throws -> JSON? {
@@ -245,7 +316,7 @@ final class StreamableHTTP: Sendable {
         req.setValue(MCPToolServer.protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version")
         let sent = sessionId.withLock { $0 }
         if let s = sent { req.setValue(s, forHTTPHeaderField: "Mcp-Session-Id") }
-        let (data, response) = try exchange(req)
+        let (data, response) = try exchange(req, id: msg["id"], timeout: timeout)
         if response.statusCode == 404, sent != nil {
             sessionId.withLock { $0 = nil }
             throw SessionExpired()
@@ -254,20 +325,33 @@ final class StreamableHTTP: Sendable {
         guard (200..<300).contains(response.statusCode) else { throw SwilError.transport("MCP HTTP \(response.statusCode) from \(url)") }
         let id = msg["id"]
         if id.isNull { return nil }
-        let body = String(decoding: data, as: UTF8.self)
-        let sse = response.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("text/event-stream") == true
-        guard let reply = (sse ? Self.events(body) : [body]).compactMap(JSON.parse).first(where: { $0["id"] == id }) else {
+        guard let reply = Self.reply(to: id, in: data, sse: Self.isSSE(response)) else {
             throw SwilError.transport("MCP HTTP \(response.statusCode) from \(url) without a reply")
         }
         return reply
     }
 
-    /// The data of each event in an SSE body: its `data:` lines, joined by newlines.
-    static func events(_ body: String) -> [String] {
+    static func isSSE(_ response: HTTPURLResponse) -> Bool {
+        response.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("text/event-stream") == true
+    }
+
+    /// The reply to `id` in a body: a message with that id and no method (a request of the server's own may reuse the number).
+    /// While the body is still arriving (`complete` false), only the SSE events it has finished count.
+    static func reply(to id: JSON, in data: Data, sse: Bool, complete: Bool = true) -> JSON? {
+        let body = String(decoding: data, as: UTF8.self)
+        return (sse ? events(body, complete: complete) : [body]).lazy.compactMap(JSON.parse)
+            .first { $0["id"] == id && $0["method"].isNull }
+    }
+
+    /// The data of each event in an SSE body: its `data:` lines, joined by newlines. Without `complete`, the line still arriving
+    /// and an event that no blank line has ended yet are left out.
+    static func events(_ body: String, complete: Bool = true) -> [String] {
         var out: [String] = [], data: [String] = []
         // "\r\n" is one Character, so lines are split after normalising the three line endings SSE allows.
-        for line in body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false) {
+        var lines = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+        if !complete { lines.removeLast() }
+        for line in lines {
             if line.isEmpty {
                 if !data.isEmpty { out.append(data.joined(separator: "\n")) }
                 data = []
@@ -276,22 +360,60 @@ final class StreamableHTTP: Sendable {
                 data.append(String(value.first == " " ? value.dropFirst() : value))
             }
         }
-        if !data.isEmpty { out.append(data.joined(separator: "\n")) }
+        if complete, !data.isEmpty { out.append(data.joined(separator: "\n")) }
         return out
     }
 
-    private func exchange(_ req: URLRequest) throws -> (Data, HTTPURLResponse) {
+    /// Sends `req` and waits at most `timeout` seconds for its response: the whole body, or the SSE events up to the reply to `id`
+    /// (the response head alone for a notification).
+    private func exchange(_ req: URLRequest, id: JSON, timeout: Double) throws -> (Data, HTTPURLResponse) {
+        let reader = Reader(id: id), task = session.dataTask(with: req)
+        task.delegate = reader
+        task.resume()
+        if reader.done.wait(timeout: .now() + timeout) == .timedOut {
+            task.cancel()
+            throw Timeout()
+        }
+        let (data, response, error) = reader.state.withLock { ($0.data, $0.response, $0.error) }
+        if let error { throw (error as? URLError)?.code == .timedOut ? Timeout() : error }
+        guard let response else { throw SwilError.transport("no HTTP response from \(req.url?.absoluteString ?? "")") }
+        return (data, response)
+    }
+
+    /// Collects one response as it arrives and signals `done` once, at the reply, the end of the body or an error.
+    private final class Reader: NSObject, URLSessionDataDelegate, Sendable {
+        struct State: Sendable { var data = Data(), response: HTTPURLResponse?, error: (any Error)?, finished = false }
+        let id: JSON
+        let state = OSAllocatedUnfairLock(initialState: State())
         let done = DispatchSemaphore(value: 0)  // thread-bound: holds the client's own executor until the reply, as a stdio exchange does
-        let result = OSAllocatedUnfairLock<Result<(Data, HTTPURLResponse), any Error>?>(initialState: nil)
-        session.dataTask(with: req) { data, response, error in
-            let r: Result<(Data, HTTPURLResponse), any Error>
-            if let error { r = .failure(error) }
-            else if let http = response as? HTTPURLResponse { r = .success((data ?? Data(), http)) }
-            else { r = .failure(SwilError.transport("no HTTP response from \(req.url?.absoluteString ?? "")")) }
-            result.withLock { $0 = r }
+
+        init(id: JSON) { self.id = id }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+            state.withLock { $0.response = response as? HTTPURLResponse }
+            completionHandler(.allow)
+            if id.isNull { finish(dataTask) }                     // a notification needs only the status
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let found = state.withLock { s in
+                s.data.append(data)
+                guard let r = s.response, StreamableHTTP.isSSE(r) else { return false }
+                return StreamableHTTP.reply(to: id, in: s.data, sse: true, complete: false) != nil
+            }
+            if found { finish(dataTask) }                         // the server may keep the stream open after the reply
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            state.withLock { if !$0.finished { $0.error = error } }
+            finish(nil)
+        }
+
+        private func finish(_ task: URLSessionTask?) {
+            guard state.withLock({ s in defer { s.finished = true }; return !s.finished }) else { return }
+            task?.cancel()
             done.signal()
-        }.resume()
-        done.wait()
-        return try result.withLock { $0 }!.get()
+        }
     }
 }

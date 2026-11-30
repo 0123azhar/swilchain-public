@@ -86,4 +86,76 @@ final class TypedToolTests: XCTestCase {
         let none = await call(["units": "metric"])
         XCTAssertEqual(none, "FAIL: missing argument 'city'")
     }
+
+    struct Renamed: ToolArguments {
+        var cityName: String
+        var count: Int
+        var inner: Inner
+        var counts: [Int]?
+        enum CodingKeys: String, CodingKey { case cityName = "city_name", count, inner, counts }
+        // Keyed by the argument's JSON name, which CodingKeys sets; "cityName" names no argument and is ignored.
+        static let argumentInfo: [String: ArgumentInfo] = ["cityName": .init("ignored", maxLength: 1), "city_name": .init("City", maxLength: 4),
+                                                           "count": .init("How many", range: 1...5)]
+    }
+
+    struct Inner: ToolArguments {
+        var n: Int
+        static let argumentInfo: [String: ArgumentInfo] = ["n": .init("Inner count", range: 1...3)]
+    }
+
+    // The advertised names, required list and types agree with what decoding accepts, and a value that is not an integer
+    // names its field like every other decoding failure.
+    func testAdvertisedKeysAndDecodingAgree() async {
+        let tool = TypedTool(name: "r", description: "") { (a: Renamed) in "OK: \(a.cityName) \(a.count) \(a.inner.n) \(a.counts ?? [])" }
+        let s = tool.inputSchema.json
+        XCTAssertEqual(Set(s["properties"].obj.keys), ["city_name", "count", "inner", "counts"])
+        XCTAssertEqual(Set(s["required"].strings), ["city_name", "count", "inner"])
+        XCTAssertEqual(s["properties"]["city_name"], ["type": "string", "description": "City"])
+        XCTAssertEqual(s["properties"]["inner"]["properties"]["n"], ["type": "integer", "description": "Inner count"])
+        let call = { (args: JSON) async -> String in
+            if let m = ToolDispatch.missing(tool, args) { return "FAIL: missing argument '\(m)'" }
+            do { return try await tool.call(ToolDispatch.bounded(tool, args)) } catch { return "FAIL: \(error)" }
+        }
+        let good: JSON = ["city_name": "Oslo", "count": 9, "inner": ["n": 99], "zzz": true]
+        let ok = await call(good)
+        XCTAssertEqual(ok, "OK: Oslo 5 99 []")        // top-level range clamps; a nested type's range does not; unknown keys ignored
+        var a = good
+        a["count"] = .double(2)
+        let integral = await call(a)
+        XCTAssertEqual(integral, "OK: Oslo 2 99 []")
+        let cases: [(String, JSON, String)] = [
+            ("fraction", .double(2.5), "FAIL: count: expected an integer"), ("past Int", .double(1e20), "FAIL: count: expected an integer"),
+        ]
+        for (name, value, expected) in cases {
+            a = good
+            a["count"] = value
+            let r = await call(a)
+            XCTAssertEqual(r, expected, name)
+        }
+        a = good
+        a["inner"] = ["n": .double(1.5)]
+        let nested = await call(a)
+        XCTAssertEqual(nested, "FAIL: inner.n: expected an integer")
+        a = good
+        a["counts"] = [1, .double(0.5)]
+        let element = await call(a)
+        XCTAssertEqual(element, "FAIL: counts[1]: expected an integer")
+        a = good
+        a["city_name"] = "Bergen"
+        let long = await call(a)
+        XCTAssertEqual(long, "FAIL: city_name is 6 characters; at most 4")
+    }
+
+    struct Wide: ToolArguments {
+        var a: Int64
+        var z: Int
+    }
+
+    // A valid Int64 beyond 9e18 is not blamed for a fraction in another field.
+    func testAnIntegerErrorNamesTheFieldThatHoldsAFraction() throws {
+        XCTAssertEqual(try TypedTool<Wide>.decode(["a": .double(9e18), "z": 1]).a, 9_000_000_000_000_000_000)
+        XCTAssertThrowsError(try TypedTool<Wide>.decode(["a": .double(9e18), "z": .double(2.5)])) {
+            XCTAssertEqual("\($0)", "z: expected an integer")
+        }
+    }
 }

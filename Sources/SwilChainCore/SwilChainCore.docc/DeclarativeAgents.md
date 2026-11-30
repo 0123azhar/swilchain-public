@@ -96,18 +96,27 @@ let agent = try await ToolAgent(name: "assistant", llm: claude) {
 
 Every agent has `stream(_:)`, which runs the turn that `respond(_:)` runs and reports it as `AgentEvent`s: each model step,
 text as it arrives, tool calls and answers, then the output. `ToolAgent` streams each model call; other agents send one `done`.
-Stopping iteration cancels the turn. Text deltas have not passed output guardrails, so show the `done` output as the answer.
+Stopping iteration cancels the turn.
+
+The answer is the text of `done`: it is what `respond(_:)` returns, after output guardrails. Text deltas are provisional. They
+have not passed output guardrails, a model that only implements `complete` sends none, and text a model sends before it calls
+a tool is not the answer. Treat the text since the latest `step` as the model call in progress: a new `step` (the next call,
+or a retry of a call that failed) replaces it, and `done` or an error ends it.
 
 ```swift
+var draft = ""                     // `status` is a label the display can overwrite
 for try await event in agent.stream(AgentInput(text: "Summarise the open issues", thread: "t-42")) {
     switch event {
-    case .textDelta(let text): print(text, terminator: "")
-    case .toolCall(let call): print("\n→ \(call.name)")
-    case .done(let output): print("\n", output.text)
+    case .step: draft = ""; status.text = ""
+    case .textDelta(let text): draft += text; status.text = draft      // provisional
+    case .toolCall(let call): print("→ \(call.name)")
+    case .done(let output): status.text = ""; print(output.text)       // the answer
     default: break
     }
 }
 ```
+
+A display that can only append, such as a terminal, prints just the `done` text.
 
 The tool calls of one model reply run at the same time, up to `Limits(parallelToolCalls:)` (4 by default; 1 runs them one
 after another), and their answers reach the model in call order. Synchronous tools run on the agent's queue, which is serial

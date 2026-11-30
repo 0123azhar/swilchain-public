@@ -1,0 +1,88 @@
+// Uses every product through its public API only and prints one OK line, or FAIL with each difference and exit status 1.
+// It needs no credentials, network or model. On an SDK with FoundationModels it also creates the on-device model's adapter.
+import Foundation
+import SwilChainA2A
+import SwilChainAgents
+import SwilChainBackends
+import SwilChainCore
+import SwilChainEmbed
+import SwilChainFoundationModels
+import SwilChainHTTP
+import SwilChainMCP
+import SwilChainMemory
+import SwilChainRAG
+import SwilChainStore
+import SwilChainTools
+import SwilChainTrace
+
+var problems: [String] = []
+@MainActor func expect(_ ok: Bool, _ problem: @autoclosure () -> String) { if !ok { problems.append(problem()) } }
+
+// The README's offline model: asks for `add` once, then answers with its result.
+struct FixtureLLM: LLM {
+    var id: String { "fixture:add" }
+    func complete(_ request: CompletionRequest) async throws -> Completion {
+        let message: Message
+        if let result = request.messages.last, result.role == .tool, case .text(let sum)? = result.content.first {
+            message = Message(role: .assistant, content: [.text("2 + 3 = \(sum)")])
+        } else {
+            message = Message(role: .assistant, content: [], toolCalls: [ToolCall(id: "call-1", name: "add", arguments: ["a": 2, "b": 3])])
+        }
+        return Completion(message: message, stopReason: message.toolCalls.isEmpty ? .endTurn : .toolUse, usage: Usage(), model: id)
+    }
+}
+
+let add = FunctionTool(name: "add", desc: "Adds two integers.",
+                       params: [ToolParam(name: "a", type: "integer", range: -1000...1000),
+                                ToolParam(name: "b", type: "integer", range: -1000...1000)]) { args in
+    String(args["a"].int + args["b"].int)
+}
+let answer = try await ToolAgent(name: "calculator", llm: FixtureLLM(), tools: [add]).respond(AgentInput(text: "What is 2 + 3?", thread: "t-1")).text
+expect(answer == "2 + 3 = 5", "tool agent answered \(answer.debugDescription)")
+
+let folder = FileManager.default.temporaryDirectory.appendingPathComponent("swilchain-smoke-\(UUID().uuidString)")
+try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+let databasePath = folder.appendingPathComponent("index.db").path
+let database = SQLiteDatabase(path: { databasePath }) { connection in
+    guard connection.exec(SQLiteRetriever.ddl) else { throw SwilError.runtime(connection.errorMessage) }
+}
+let index = SQLiteRetriever(db: database)
+try index.ingest(scope: "harbor", source: "field-notes", text: "The lighthouse flashes amber every ten seconds.",
+                 kind: "note", title: "Harbor lights", revision: "1", sdk: "", ttlDays: nil)
+let hits = try index.search(RetrievalQuery(text: "lighthouse amber", scopes: ["harbor"]))
+expect(hits.first.map { ($0.source, $0.title, $0.id > 0) } ?? ("", "", false) == ("field-notes", "Harbor lights", true),
+       "retrieval returned \(hits.map { "\($0.id) \($0.source)" })")
+try? FileManager.default.removeItem(at: folder)
+
+let json = #"{"a":[1,2.5,"x",null,true]}"#
+expect(JSON.parse(json)?.dump() == json, "JSON round trip gave \(JSON.parse(json)?.dump() ?? "nil")")
+expect(JSON.parse("01") == nil, "JSON.parse accepted 01")
+
+actor Exported { var spans = 0; func add(_ n: Int) { spans += n } }
+let exported = Exported()
+let tracer = OpenTelemetryTracer(serviceName: "smoke", flushInterval: .seconds(3600)) { body in
+    await exported.add(body.dump().components(separatedBy: "\"spanId\"").count - 1)
+}
+let span = await tracer.openSpan("tool", "add", SpanAttributes(), parent: nil, started: nil)
+await tracer.closeSpan(span, SpanEnd(ok: true))
+try await tracer.flush()
+let exportedSpans = await exported.spans
+expect(exportedSpans == 1, "telemetry flush exported \(exportedSpans) spans")
+
+// One public type from each remaining product, so a product that stops exporting it fails to build here.
+let linked: [Any.Type] = [A2AServer.self, ClaudeCodeBackend.self, CoreMLEmbedder.self, HTTPServer.self, MCPClient.self,
+                          RetrieverMemory.self, AgentTerm.self, SQLiteCheckpointer.self]
+var apple = "not in this SDK"
+#if canImport(FoundationModels)
+if #available(macOS 26.0, *) {
+    apple = FoundationModelsLLM().id
+    expect(apple == "apple:foundation-models", "FoundationModelsLLM.id is \(apple)")
+} else { apple = "needs macOS 26" }
+#endif
+
+if problems.isEmpty {
+    print("OK: public consumer: tool agent, retrieval, JSON, telemetry flush, \(linked.count + 5) products linked, FoundationModelsLLM \(apple)")
+} else {
+    print("FAIL: public consumer: " + problems.joined(separator: "; "))
+    exit(1)
+}

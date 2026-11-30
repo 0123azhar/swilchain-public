@@ -36,4 +36,30 @@ final class BlackboardTests: Base {
         board().record(run: 3, scope: "app", author: "qa", backend: "sim", root: root, [["kind": "map", "file": "A.swift", "lines": "1", "text": "alarm fires"]])
         XCTAssertEqual(try Blocking.wait { try await store.notes(scope: "app", run: 0, shared: ["map"], limit: 10) }.map(\.text), ["alarm fires"])   // same place: replaced
     }
+
+    // Retention per scope: notes older than keepDays go, the newest maxEntries stay, other scopes are untouched. Recall: k notes
+    // at most, and a line that would pass maxChars ends the list (a line that exactly fills it is kept).
+    func testRetentionAndRecallBoundaries() async throws {
+        let store = InMemoryNoteStore(), t = now()
+        func note(_ text: String, scope: String = "app", ts: Double) -> BoardNote {
+            BoardNote(ts: ts, scope: scope, run: 1, author: "a", backend: "b", kind: "map", file: "A.swift", lines: text, blob: "h1", text: text)
+        }
+        try await store.save([note("old", ts: t - 2 * 86400), note("first", ts: t), note("day", ts: t - 86400 + 60), note("lib", scope: "lib", ts: t)],
+                             shared: ["map"], keepDays: 1, maxEntries: 2)
+        try await store.save([note("new", ts: t)], shared: ["map"], keepDays: 1, maxEntries: 2)
+        let app = try await store.notes(scope: "app", run: 1, shared: ["map"], limit: 10).map(\.text)
+        let lib = try await store.notes(scope: "lib", run: 1, shared: ["map"], limit: 10).map(\.text)
+        XCTAssertEqual(app, ["new", "day"])
+        XCTAssertEqual(lib, ["lib"])
+        try Files.write(Files.join(tmp, "A.swift"), "a")
+        let line = note("new", ts: t).line.count
+        func recall(k: Int, maxChars: Int) async -> [String] {
+            await Blackboard(store: store, hasher: Hasher(h: ["A.swift": "h1"]), limits: { .init(k: k, maxChars: maxChars) })
+                .recall(run: 1, scope: "app", root: tmp, query: "").map(\.text)
+        }
+        let one = await recall(k: 1, maxChars: 500), exact = await recall(k: 5, maxChars: line), short = await recall(k: 5, maxChars: line - 1)
+        XCTAssertEqual(one, ["new"])
+        XCTAssertEqual(exact, ["new"])
+        XCTAssertEqual(short, [])
+    }
 }

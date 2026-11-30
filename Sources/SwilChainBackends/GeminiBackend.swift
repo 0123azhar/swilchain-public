@@ -1,5 +1,6 @@
 // Google's locally authenticated Gemini CLI. A per-run system settings file injects only the host's tool servers without changing
-// the user's ~/.gemini configuration; OAuth remains owned and cached by Gemini CLI.
+// the user's ~/.gemini configuration; OAuth remains owned and cached by Gemini CLI. `gemini -p … --output-format stream-json` emits
+// `init`, `message` (assistant text, joined), `tool_use`, `tool_result` (`status`), `error` and a final `result` (`status`, `stats`).
 import Foundation
 @_spi(Internal) import SwilChainCore
 
@@ -54,7 +55,12 @@ public struct GeminiBackend: SyncAgentBackend {
                 open[id] = res.tools.count; res.tools.append(["name": J(e["tool_name"].s), "start": .double(now())])
             case "tool_result":
                 let id = e["tool_id"].s.isEmpty ? e["id"].s : e["tool_id"].s
-                if let i = open.removeValue(forKey: id) { res.tools[i]["end"] = .double(now()) }
+                if let i = open.removeValue(forKey: id) {
+                    res.tools[i]["end"] = .double(now())
+                    if e["status"].s == "error" {                // say why, as the other adapters do
+                        res.tools[i]["error"] = .string(firstNonEmpty(e["error"]["message"].s, e["error"].str ?? "", e["output"].s, "error").cut(200))
+                    }
+                }
             case "error": errors.append(e["message"].s)
             case "result": final = e
             default: break
@@ -65,8 +71,9 @@ public struct GeminiBackend: SyncAgentBackend {
         if res.text.isEmpty { res.text = final["response"].s }
         let stats = final["stats"]
         res.usage = ["input": .int(stats["input_tokens"].int), "cached": .int(stats["cached"].int), "output": .int(stats["output_tokens"].int)]
-        if code != 0 || !why.isEmpty || !errors.isEmpty {
-            res.error = firstNonEmpty(why, errors.joined(separator: "; ").cut(400), err.tail(400), "exit \(code)")
+        // no result line (the CLI stopped early) or a result reporting an error is a failed run, never a success
+        if code != 0 || !why.isEmpty || !errors.isEmpty || !final.truthy || final["status"].s == "error" {
+            res.error = firstNonEmpty(why, errors.joined(separator: "; ").cut(400), final["error"]["message"].s.cut(400), err.tail(400), "exit \(code)")
             res.needsAuth = Backends.authRx.test(res.error) || Rx("sign in|login|oauth", ci: true).test(res.error)
             res.throttled = !res.needsAuth && Backends.throttleRx.test(res.error)
             if res.throttled { try host.observer.throttled(name, resetsAt: nil, res.error.cut(120)) }

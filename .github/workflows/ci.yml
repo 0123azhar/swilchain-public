@@ -14,58 +14,89 @@ concurrency:
 permissions:
   contents: read
 
+# Every check is a .github/ci.sh command, so each one runs the same way on a Mac. Slower checks are in extended.yml.
 jobs:
   framework:
-    name: Build, test and document
+    name: Build, test and document (macOS 15)
     runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Record the toolchain
+        run: .github/ci.sh toolchain
+      - name: Build with warnings as errors
+        run: swift build --build-tests -Xswiftc -warnings-as-errors
+      - name: Test
+        run: .github/ci.sh test --skip-build
+      - name: Build DocC archives
+        run: .github/ci.sh docc
+      - name: Build and run a public consumer
+        run: .github/ci.sh smoke
+
+  # The only job whose SDK has FoundationModels and whose OS runs its tests (macOS 15 builds the module empty).
+  # The on-device model is not needed: the job passes whether or not this runner has it.
+  apple-model:
+    name: Apple model adapter (macOS 26)
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Record the toolchain
+        run: .github/ci.sh toolchain
       - name: Build with warnings as errors
-        run: swift build -Xswiftc -warnings-as-errors
-      - name: Test
-        run: swift test
-      - name: Build DocC archives
-        shell: bash
+        run: swift build --build-tests -Xswiftc -warnings-as-errors
+      - name: Test FoundationModelsLLM
+        run: .github/ci.sh test --skip-build --filter FoundationModelsLLMTests
+      - name: Require the replay and cancellation regressions
+        if: success() || failure()
+        run: >-
+          .github/ci.sh require .build/ci/test.log
+          FoundationModelsLLMTests/testRepeatedIdenticalCallsReplayTheirOwnResults
+          FoundationModelsLLMTests/testCancelledCallNeverReachesTheModel
+          FoundationModelsLLMTests/testCallCancelledDuringTheAvailabilityQueryNeverReachesTheModel
+      - name: Report the on-device model
         run: |
-          set -euo pipefail
-          shopt -s nullglob
-          sg="$RUNNER_TEMP/sg"; mkdir -p "$sg" "$RUNNER_TEMP/docc"
-          swift build --scratch-path "$RUNNER_TEMP/sgb" -Xswiftc -emit-symbol-graph -Xswiftc -emit-symbol-graph-dir -Xswiftc "$sg" > /dev/null
-          for dir in Sources/SwilChain*; do
-            m="${dir#Sources/}"; mkdir -p "$sg/$m.only"; cp "$sg/$m".symbols.json "$sg/$m"@*.symbols.json "$sg/$m.only/"
-            catalog=(); [ -d "$dir/$m.docc" ] && catalog=("$dir/$m.docc")
-            xcrun docc convert ${catalog[@]+"${catalog[@]}"} --fallback-display-name "$m" --fallback-bundle-identifier "org.swilchain.$m" \
-              --additional-symbol-graph-dir "$sg/$m.only" --output-path "$RUNNER_TEMP/docc/$m.doccarchive" > /dev/null
-          done
-          echo "OK: $(ls "$RUNNER_TEMP/docc" | wc -l | tr -d ' ') DocC archives"
+          if grep -q "testUnavailableModelThrowsItsReason]' passed" .build/ci/test.log; then
+            echo "OK: the on-device model is unavailable on this runner; its unavailable error was checked, no inference ran"
+          else
+            echo "OK: the on-device model is ready on this runner; live inference is optional and CI does not run it"
+          fi
+      - name: Document FoundationModelsLLM with this SDK
+        run: .github/ci.sh docc SwilChainFoundationModels --expect SwilChainFoundationModels/FoundationModelsLLM
+
+  # AgentStreamTests once failed 1 run in 7 on macOS 27.2.1 with Swift 6.4.2. Swift concurrency's runtime ships with the OS,
+  # so this repeats the cancellation tests on the newest hosted OS. A failure names its run, test and assertion.
+  cancellation:
+    name: Cancellation tests, repeated (macOS 26)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Record the toolchain
+        run: .github/ci.sh toolchain
+      - name: Repeat the cancellation tests
+        run: >-
+          .github/ci.sh repeat 25 480
+          'AgentStreamTests|ToolAgentMiddlewareTests/testCancellingATurn|ExamplesTests/testShowEndsACancelledTurn|InterruptionTests/testCancell'
 
   api:
     name: Public API changes
     if: github.event_name == 'pull_request'
-    runs-on: macos-15
+    # macOS 26, because SwilChainFoundationModels has public API only with an SDK that has FoundationModels.
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # Unchanged and changed both pass: an intentional change is noted under Unreleased in CHANGELOG.md, and the job
+      # warns. A missing baseline or a failed comparison fails the job, so a PR never looks compared when it was not.
       - name: Compare the public API with the latest release
-        shell: bash
-        run: |
-          set -uo pipefail
-          base=$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null) || { echo "OK: no release tag to compare with"; exit 0; }
-          if swift package diagnose-api-breaking-changes "$base" > "$RUNNER_TEMP/api.txt" 2>&1; then
-            echo "OK: no breaking API changes since $base"
-          else
-            echo "::warning title=Public API::changes since $base can break callers; note them under Unreleased in CHANGELOG.md"
-          fi
-          { echo "### Public API since $base"; echo '```'
-            grep -E 'breaking change|API breakage|Skipping' "$RUNNER_TEMP/api.txt" | grep -v '^<unknown>' | tail -n 80
-            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        run: .github/ci.sh api
 
   release:
     name: Publish the release
-    needs: framework
+    needs: [framework, apple-model, cancellation]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5

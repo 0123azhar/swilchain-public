@@ -6,7 +6,9 @@ from Claude Code and OpenAI Codex. CLAUDE.md just imports this file.
 
 ## Rules for every change
 - **Best result first, then the fewest tokens.** Command and script output is one OK/FAIL line plus at most 20 lines.
-- **Green before commit:** `swift build -Xswiftc -warnings-as-errors` and `swift test`. CI also builds the 13 DocC archives.
+- **Green before commit:** `swift build --build-tests -Xswiftc -warnings-as-errors` and `swift test`. CI also builds the 13 DocC
+  archives and the plain-import client in `Tests/Consumer`, and runs the FoundationModels tests on macOS 26. `.github/ci.sh`
+  runs each CI check locally.
 - **No client knowledge.** A framework target never reads `~/.game-studio`, Studio config or the Studio database, and never
   imports a client module. Configuration is injected through `init` (closures for values read on every call).
   `FrameworkRulesTests` enforces this, the dependency graph in `Package.swift` and the import list per target.

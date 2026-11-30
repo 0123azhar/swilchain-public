@@ -28,9 +28,12 @@ public struct ArgumentInfo: Sendable, ExpressibleByStringLiteral {
 ///
 /// Properties may be strings, numbers, Booleans, `URL`, `UUID`, `Date` (ISO 8601), `CaseIterable` enums with string raw values,
 /// arrays, and nested `Decodable` types, which may conform to `ToolArguments` to describe their own properties. An optional
-/// property is an optional argument.
+/// property is an optional argument. Each argument is named by its coding key, so a `CodingKeys` rename is what the model sees.
 public protocol ToolArguments: Decodable, Sendable {
-    /// Descriptions and bounds by property name; empty by default.
+    /// Descriptions and bounds by argument name (the coding key's string value); empty by default.
+    ///
+    /// Bounds (`range`, `maxLength`) apply to this type's arguments when it is a tool's `Arguments`. A nested type's entries
+    /// supply descriptions only.
     static var argumentInfo: [String: ArgumentInfo] { get }
 }
 
@@ -84,6 +87,9 @@ public struct TypedTool<Arguments: ToolArguments>: Tool {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         do { return try decoder.decode(Arguments.self, from: Data(args.dump().utf8)) } catch let e as DecodingError {
+            if case .dataCorrupted(let c) = e, c.codingPath.isEmpty, let p = SchemaProbe.notInteger(args, JSONSchema(for: Arguments.self).json) {
+                throw SwilError.value("\(p): expected an integer")
+            }
             throw SwilError.value(SchemaProbe.reason(e))
         }
     }
@@ -163,6 +169,24 @@ enum SchemaProbe {
         case .dataCorrupted(let c): return "\(path(c).isEmpty ? "arguments" : path(c)): \(c.debugDescription)"
         @unknown default: return "\(e)"
         }
+    }
+
+    /// The first path where an `integer` property holds a number that no integer type can hold: a fraction, or a value outside
+    /// Int64 and UInt64. JSONDecoder reports that case as invalid JSON without a coding path, so the field is found from the
+    /// schema instead.
+    static func notInteger(_ v: JSON, _ schema: JSON, _ path: String = "") -> String? {
+        switch schema["type"].s {
+        case "integer":
+            if case .double(let d) = v, d != d.rounded() || !(d >= -0x1p63 && d < 0x1p64) { return path.isEmpty ? "arguments" : path }
+        case "object":
+            for k in schema["properties"].obj.keys.sorted() {
+                if let p = notInteger(v[k], schema["properties"][k], path.isEmpty ? k : "\(path).\(k)") { return p }
+            }
+        case "array":
+            for (n, e) in v.arr.enumerated() { if let p = notInteger(e, schema["items"], "\(path)[\(n)]") { return p } }
+        default: break
+        }
+        return nil
     }
 
     struct Decoder: Swift.Decoder {

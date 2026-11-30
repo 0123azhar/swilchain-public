@@ -9,16 +9,55 @@ It is the framework azarga's Studio is built on.
 Swift tools 6.0 or later. MIT licensed ([LICENSE](LICENSE)); see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). SwiftPM names the package after the last part
 of its URL, so products use `package: "swilchain-public"`.
 
+The latest release is **0.2.0**. Name every product you import:
+
 ```swift
-dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.3.0"))],
+dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.2.0"))],
 targets: [
     .executableTarget(name: "MyAgent", dependencies: [
         .product(name: "SwilChainCore", package: "swilchain-public"),
         .product(name: "SwilChainAgents", package: "swilchain-public"),
-        .product(name: "SwilChainHTTP", package: "swilchain-public"),
     ])
 ]
 ```
+
+A tool agent with an offline fixture model, so it runs without a key or network. It prints `2 + 3 = 5`:
+
+```swift
+import SwilChainCore
+import SwilChainAgents
+
+/// Asks for the `add` tool once, then answers with its result.
+struct FixtureLLM: LLM {
+    var id: String { "fixture:add" }
+    func complete(_ request: CompletionRequest) async throws -> Completion {
+        let message: Message
+        if let result = request.messages.last, result.role == .tool, case .text(let sum)? = result.content.first {
+            message = Message(role: .assistant, content: [.text("2 + 3 = \(sum)")])
+        } else {
+            message = Message(role: .assistant, content: [],
+                              toolCalls: [ToolCall(id: "call-1", name: "add", arguments: ["a": 2, "b": 3])])
+        }
+        return Completion(message: message, stopReason: message.toolCalls.isEmpty ? .endTurn : .toolUse, usage: Usage(), model: id)
+    }
+}
+
+let add = FunctionTool(name: "add", desc: "Adds two integers.",
+                       params: [ToolParam(name: "a", type: "integer", range: -1000...1000),
+                                ToolParam(name: "b", type: "integer", range: -1000...1000)]) { args in
+    String(args["a"].int + args["b"].int)
+}
+let agent = ToolAgent(name: "calculator", llm: FixtureLLM(), tools: [add])
+print(try await agent.respond(AgentInput(text: "What is 2 + 3?", thread: "t-1")).text)
+```
+
+Swap `FixtureLLM()` for `HTTPLLM` (product SwilChainHTTP) to call a real model.
+
+### In development (0.3.0, not yet released)
+
+The rest of this section describes `main`. Until 0.3.0 is tagged, depend on
+`.package(url: "https://github.com/0123azhar/swilchain-public.git", branch: "main")` or a local checkout. The sample below
+also needs the products SwilChainHTTP and SwilChainMCP, and it supplies `model`, `url`, `docs`, `index`, `conversations` and `coder`.
 
 Describe an agent by listing its parts; each module contributes its own components:
 

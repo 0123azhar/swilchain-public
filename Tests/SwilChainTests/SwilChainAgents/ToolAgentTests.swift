@@ -98,4 +98,35 @@ final class ToolAgentTests: Base {
             XCTAssertEqual("\(error)", "stuck: still calling tools after 1 steps")
         }
     }
+
+    /// 0.2.0 source: its initializers referenced by full name still build a working agent with today's defaults, and a call that
+    /// names every 0.2.0 argument still compiles.
+    func testToolAgentKeepsThe020Initializers() async throws {
+        let makeSettings: (String, String?, String?, Int?, Int, String, Int, Int, [String], Int, Int, Int) -> ToolAgent.Settings =
+            ToolAgent.Settings.init(system:model:effort:maxTokens:maxSteps:memoryScope:recallK:recallChars:scopes:retrieveK:passageChars:toolResultChars:)
+        let makeAgent: (String, any LLM, [any Tool], ToolAgent.Settings, (any Memory)?, (any Retriever)?, (any ConversationMemory)?,
+                        any Tracer, DispatchQueue) -> ToolAgent =
+            ToolAgent.init(name:llm:tools:settings:memory:retriever:conversation:tracer:queue:)
+        let s = makeSettings("Be brief.", "m", "low", 50, 0, "team", 3, 100, ["a"], 2, 300, 400)
+        XCTAssertEqual([s.system, s.model, s.effort, s.memoryScope], ["Be brief.", "m", "low", "team"])
+        XCTAssertEqual([s.maxTokens, s.maxSteps, s.recallK, s.recallChars, s.retrieveK, s.passageChars, s.toolResultChars],
+                       [50, 1, 3, 100, 2, 300, 400])                                    // maxSteps clamped as before
+        XCTAssertEqual(s.scopes, ["a"])
+        XCTAssertNil(s.temperature)
+        XCTAssertEqual(s.parallelToolCalls, 4)                                           // today's defaults for the newer settings
+
+        let llm = ToolLLM()
+        let lookup = FunctionTool(name: "lookup", desc: "look up", params: [.s("q"), .i("n", 1...5)]) { a in "OK: \(a["q"].s)" }
+        let old = makeAgent("old", llm, [lookup], makeSettings("Be brief.", nil, nil, nil, 8, "shared", 5, 4000, ["shared"], 5, 1200, 8000),
+                            nil, nil, nil, NoopTracer(), DispatchQueue(label: "old"))
+        let out = try await old.respond(AgentInput(text: "q", thread: "t"))
+        XCTAssertEqual([out.text, old.name], ["answer: OK: swift", "old"])
+        XCTAssertEqual(ToolAgent.text(llm.seen.v[0].messages[0]), "Be brief.")
+
+        let direct = ToolAgent(name: "direct", llm: llm, tools: [], settings: ToolAgent.Settings(system: "", model: nil, effort: nil,
+                               maxTokens: nil, maxSteps: 8, memoryScope: "shared", recallK: 5, recallChars: 4000, scopes: ["shared"],
+                               retrieveK: 5, passageChars: 1200, toolResultChars: 8000), memory: nil, retriever: nil, conversation: nil,
+                               tracer: NoopTracer(), queue: DispatchQueue(label: "direct"))
+        XCTAssertEqual(direct.name, "direct")
+    }
 }
