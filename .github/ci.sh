@@ -4,7 +4,8 @@
 # (default .build/ci). On GitHub Actions a check also adds annotations, a step summary and its full log in a folded group.
 #
 #   toolchain                           record the OS, Xcode, Swift and SDK versions
-#   test [swift test arguments]         run XCTest; name each failed test with its first assertion, or the test that crashed
+#   test [swift test arguments]         run XCTest; name each failed test with its first assertion, or the test that crashed;
+#                                       with --sanitize=thread, applies .github/tsan-suppressions.txt unless TSAN_OPTIONS is set
 #   require <log> <Class/test>...       fail unless each named test passed in <log>: not missing, skipped or failed
 #   docc [module...] [--expect M/Sym]   build the DocC archives (default all 13); --expect checks that M documents Sym
 #   api [base]                          compare the public API with <base> (default the latest release tag)
@@ -122,7 +123,11 @@ check_toolchain() {
 
 check_test() {
     local log="$LOGS/test.log" label="swift test${*:+ $*}"
-    swift test "$@" > "$log" 2>&1; report "$log" $? "$label"
+    # Under Thread Sanitizer, apply the reviewed suppressions (quoted: the checkout path may contain spaces).
+    if [[ " $* " == *" --sanitize=thread "* && -z "${TSAN_OPTIONS:-}" ]]; then
+        TSAN_OPTIONS="suppressions='$ROOT/.github/tsan-suppressions.txt'" swift test "$@" > "$log" 2>&1
+    else swift test "$@" > "$log" 2>&1; fi
+    report "$log" $? "$label"
 }
 
 check_require() {

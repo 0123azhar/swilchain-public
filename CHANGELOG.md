@@ -208,7 +208,9 @@ has not been verified.
   before) or not compared. A missing baseline or a failed comparison now fails the job; before, it gave the warning for
   changed API. The job runs on macOS 26, so `SwilChainFoundationModels` is compared once a release contains it. After each
   push to `main` and weekly, extended checks report line coverage per product, run Thread Sanitizer on the concurrency
-  tests and benchmark retrieval and trace draining against the previous revision. `.github/ci.sh` runs each check locally.
+  tests and benchmark retrieval and trace draining against the previous revision. Thread Sanitizer reads its suppressions
+  from `.github/tsan-suppressions.txt`. Its one entry covers `FairScheduler`, whose accesses run one at a time on the actor's
+  `DispatchSerialQueue` executor but which TSan reported as races. `.github/ci.sh` runs each check locally.
 
 ## 0.2.0
 

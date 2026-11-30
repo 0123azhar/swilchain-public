@@ -1,0 +1,9 @@
+# Thread Sanitizer suppressions for the extended checks (TSAN_OPTIONS=suppressions=<this file>). Keep each entry narrow,
+# with the evidence that it is not a real race.
+#
+# FairScheduler is an actor whose executor is a DispatchSerialQueue, so all of its state is accessed from jobs that the queue
+# runs one at a time, often on different GCD worker threads. TSan records no ordering between consecutive Swift jobs on such
+# an executor and reports those accesses as races. With dispatchPrecondition(.onQueue(executor)) in completed(_:), reap()
+# and waitAll(), 20 of 40 TSan runs still reported them and no precondition failed (2026-11-30, Swift 6.3.3, macOS 26/27).
+# Fixture: FairSchedulerTests/testWaitAllReturnsAfterEachRoundOfJobsHasFinished reports it on every run without this entry.
+race:FairScheduler
