@@ -280,6 +280,10 @@ check_smoke() {
 
 check_bench() {
     local base=$1 rounds=${2:-5} limit=${BENCH_MAX_RATIO:-1.3} floor=${BENCH_MIN_SECONDS:-0.05}
+    # A CI checkout has remote-tracking branches only, so a branch name such as `main` resolves as origin/main.
+    if ! git rev-parse -q --verify "$base^{commit}" > /dev/null && git rev-parse -q --verify "origin/$base^{commit}" > /dev/null; then
+        base="origin/$base"
+    fi
     git rev-parse -q --verify "$base^{commit}" > /dev/null || { echo "FAIL: bench: $base is not in this checkout"; return 1; }
     local wt="$TMP/bench-base/swilchain-public"
     drop_base() { git worktree remove --force "$wt" > /dev/null 2>&1; rm -rf "$wt"; git worktree prune; }
