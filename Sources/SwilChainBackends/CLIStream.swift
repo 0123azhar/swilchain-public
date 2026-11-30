@@ -50,7 +50,7 @@ public enum CLIStream: Sendable {
 
 /// Extracts human-readable activity from provider stream events.
 public enum StreamSummary: Sendable {
-    /// Turn one stream-json line (Claude or Codex) into a short readable line, or nil to skip it.
+    /// Turn one stream-json line (Claude or Codex, and Gemini's `result` and `error`) into a short readable line, or nil to skip it.
     public static func line(_ line: String) -> String? {
         guard let m = JSON.parse(line) else { return nil }
         func clip(_ s: String) -> String { s.trimmed.replacingOccurrences(of: "\n", with: " ").cut(300) }
@@ -69,7 +69,9 @@ public enum StreamSummary: Sendable {
                 }
             }
             return out.isEmpty ? nil : out.joined(separator: "\n")
-        case "result": return m["is_error"].truthy ? "❌ " + clip(m["result"].description) : "✅ finished"
+        case "result":                                          // Claude `is_error`, Gemini `status`
+            if m["is_error"].truthy { return "❌ " + clip(m["result"].description) }
+            return m["status"].s == "error" ? "❌ " + clip(firstNonEmpty(m["error"]["message"].s, "error")) : "✅ finished"
         case "item.started", "item.completed":                  // Codex
             let it = m["item"], done = m["type"].s == "item.completed"
             switch it["type"].s {

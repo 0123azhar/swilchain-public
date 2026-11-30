@@ -55,7 +55,9 @@ public enum Router: Sendable {
 }
 
 /// An agent that hands each input to the best-scoring of its agents (by `Router.route` over their names) and answers with
-/// that agent's output. `data` of the output gains "routed_to" and "routing" (scores and skips).
+/// that agent's output. `data` of the output gains "routed_to" and "routing" (scores and skips). Routing adds no agent level
+/// and no queue: the chosen agent's turn sees the caller's ``AgentContext`` depth plus one and the input's thread, and inputs
+/// that arrive together run together unless the caller serialises them.
 public actor RouterAgent: Agent {
     public nonisolated let name: String
     let agents: [String: any Agent]

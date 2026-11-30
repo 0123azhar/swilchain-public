@@ -45,10 +45,10 @@ public struct AgentOutput: Sendable {
 
 /// Progress of one streamed agent turn: model steps, text as it arrives, tool calls and their answers, then the output.
 public enum AgentEvent: Sendable {
-    /// Model call `n` of the turn (from 1) starts.
+    /// Model call `n` of the turn (from 1) starts. A call that is retried reports the same `n` again before the next attempt.
     case step(Int)
     /// Text of the model's reply as it arrives, in any step. Output guardrails have not seen it: show ``done(_:)``'s text as
-    /// the answer.
+    /// the answer. Text sent since the latest ``step(_:)`` belongs to the model call in progress; a later step replaces it.
     case textDelta(String)
     /// A tool the model asked for starts. Calls from one reply may run at the same time.
     case toolCall(ToolCall)

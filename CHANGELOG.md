@@ -2,6 +2,38 @@
 
 ## 0.3.0
 
+### Upgrading from 0.2.0
+
+`swift package diagnose-api-breaking-changes 0.2.0` reports no breaking changes detected against 0.2.0, so code that built
+against 0.2.0 builds against 0.3.0. (`SwilChainFoundationModels` is new and has no 0.2.0 baseline.) These behavior changes
+can still affect callers:
+
+- **Step limit:** a turn that runs out of steps throws `StepLimitExceeded` instead of `SwilError.runtime`, with the same text.
+  Code that matched `SwilError.runtime` to detect the limit must catch `StepLimitExceeded`. A cancelled turn throws
+  `CancellationError`, even during its last allowed step, and is never retried.
+- **Stricter JSON:** `JSON.parse` follows RFC 8259 and refuses `+1`, `01`, `00`, `1.`, `1.e5`, `.5` and `\u` escapes shorter
+  than four hex digits. `NaN`, `Infinity` and `-Infinity` still read, and records written by `dump()` read back unchanged. An
+  MCP server answers such input with `-32700 parse error`.
+- **SQLite text:** a string containing NUL now round-trips through `SQLiteDatabase`. A value 0.2.0 already wrote was cut at
+  its first NUL when it was stored, and it stays cut: 0.3.0 reads it as stored and cannot restore the lost bytes.
+- **A2A conversations:** a contextId continues a conversation only for the client that started it, and the task store saves
+  that client under `client`. A task store written by 0.2.0 has no `client` and continues its contexts as before. An agent
+  that keys its own history only by `thread` (the contextId) still shares that history with every client that names the same
+  contextId; key it by something the client cannot choose if clients must not see each other's turns.
+- **Tracing:** `ToolAgent` also records `agent` and `llm` spans, so code that reads spans by kind should filter on `tool`.
+- **Gemini CLI backend:** a transcript without a `result` line now fails the run instead of returning its partial text.
+- **State graphs:** a cancelled async `StateGraph.run` or `resume` starts no more steps and throws `CancellationError`.
+- **MCP client:** `tools()` and `remoteTools()` follow every `tools/list` page, and malformed listings fail with new error
+  texts (listed under the MCP client fix below).
+
+**Tested environments.** The release was built with warnings as errors and its full test suite passed on macOS 27.2 with the
+macOS 27.2 SDK. Before a tag is released, CI builds and tests it on macOS 15 and macOS 26 and runs the `FoundationModelsLLM`
+tests on macOS 26. The deployment target is macOS 14, but no build has run on macOS 14. The `FoundationModelsLLM` tests
+replace the model's availability answer; live inference with Apple's on-device model, including cancellation while it runs,
+has not been verified.
+
+### New
+
 - Streaming agent turns: `Agent.stream(_:)` returns `AsyncThrowingStream<AgentEvent, Error>` with `.step`, `.textDelta`,
   `.toolCall`, `.toolResult` and a final `.done(AgentOutput)`. `ToolAgent` streams each model call through `LLM.stream`,
   `RouterAgent` forwards the chosen agent's events, and any other agent gets a default stream with one `.done`. Stopping
@@ -30,7 +62,6 @@
   `Mcp-Session-Id`, and starts a new session when the server answers 404.
 - `ToolAgent.Settings` gains `temperature`.
 - Fix: an `A2AServer` listening on port 0 advertised port 0 in its card; the card now names the port it got.
-
 - Middleware: an `AgentMiddleware` runs `beforeLLM`, `afterLLM`, `beforeTool`, `afterTool` and `onError` around each model call
   and tool call of a `ToolAgent`. Middleware runs in the order listed and before the guardrails, so a guardrail still has the
   last word. A hook that throws fails the turn. `Hooks` wraps closures. `RetryPolicy` retries transient model failures
@@ -54,6 +85,130 @@
   page.
 - CI: a pull request gets a report of public API changes since the latest release, and a plain semver tag whose build passes
   publishes a GitHub release from its section of this changelog.
+
+### Fixes and changes
+
+- Examples use plain imports: the six files in `Examples` import only public products, so each can be copied into a
+  consumer package as is. Before, they imported `@_spi(Internal)`, which a consumer does not need for these calls.
+- Retrieval vectors follow their passage's text: `SQLiteRetriever` stores an embedding only while its passage still has the
+  text that was embedded. Before, a document updated or removed while one of its passages was being embedded (after the index
+  commit, before the vector write) could have the old text's vector stored on the new passage, because SQLite gives the new
+  passage the deleted one's row id; searches by meaning then matched the old text. `embedPending` documents its count: the
+  passages it tried, at most `limit`, including any the model could not embed, which are tried again on every call.
+- Memory recall fills `k`: `RetrieverMemory.recall` skips injection suspects and texts it has already listed before counting
+  to `k`, so the overfetched candidates take their places. Before, it cut to `k` first, so a suspect or the same lesson in a
+  second scope left fewer than `k` items (none for `k` = 1 when the first candidate was a suspect).
+- A2A server: a turn continues the agent's conversation only when the same client sends it with the same contextId as the
+  previous turn. Before, another client that named the same contextId continued that conversation, and the first client's next
+  turn then held the other client's message. The task store keeps the conversation's client under `client` beside `context`;
+  a store without it continues its context as before. An agent that keeps a history per `thread` (the contextId) still shares
+  it with every client that names the same contextId. The docs now give the task states and transitions, that `maxWaiting`
+  counts every client's unfinished tasks and that `recover()` belongs before serving. They also say what `KVTaskStore` does
+  when its backing store fails: it acknowledges what it could not save, and a turn whose start or end was not saved stays
+  unfinished until `recover()`.
+- State graphs: a cancelled async `StateGraph.run` (or `resume`) now starts no more steps. The step in progress runs on;
+  if it finishes, its checkpoint is saved and the run throws `CancellationError`. Before, the run went on with the next step,
+  so a cycle of synchronous nodes (which run outside the task and cannot see the cancellation) never stopped, and an agent
+  node after a cancelled step still started. A node that throws on cancellation is not saved and runs again on resume, as
+  before. The synchronous run is unchanged. The docs now say when a step replays and that a node with outside effects
+  must make them idempotent. `FairScheduler.tick` documents the jobs left claimed but not started when `starting` throws,
+  and `waitAll` documents that it also waits for jobs started while it waits.
+- HTTP server accepts the full 1,048,576-byte request body advertised by `HTTPServer.maxBody`. The request line and
+  headers retain their own 1 MiB limit.
+- MCP client: `tools()` and `remoteTools()` follow `nextCursor` through every page of `tools/list` (they returned only the first
+  page) and cache only a complete listing. A cursor the server already sent fails the listing with
+  `<label> repeated tools/list cursor <cursor>`, and a page without a `tools` array with
+  `<label> answered tools/list without a tools list`. A listing that a new session or server process interrupts starts over
+  from the first page in that session, once (it combined pages of both sessions); a cursor is never sent to a session other
+  than the one that issued it (an expired session's cursor was sent again to its replacement, and a stdio server that stopped
+  between pages could hand its cursor to the server started in its place), and a second interruption fails the listing with
+  `<label> started a new session again while listing tools`. `{"tools":[]}` is an empty listing; `{}` is malformed. Writing
+  to a stdio server that has exited now fails with EPIPE instead of raising SIGPIPE in the client's process. A new `initialize` no longer sends the
+  session id of a handshake that failed, which servers refused. Over Streamable HTTP, a request ends at its reply even if the server keeps the
+  SSE stream open (it waited for the stream to close), and its timeout now covers the whole exchange, so progress events no
+  longer extend it; it fails with `<label> did not answer <method> within <n>s`, as over stdio. A message with the request's
+  id that has a `method` is the server's own request, not the reply. A server that answers `initialize` with an error fails
+  the request with that error (it was ignored); a stdio server that fails to initialize is stopped, and the next request
+  starts a new one.
+- Cancellation: a cancelled `ToolAgent` turn whose model answers anyway (its response had already arrived) now throws
+  `CancellationError` instead of returning that answer and adding it to the history, and a cancelled turn starts no further
+  tool calls, including the remaining calls of the current reply and a call whose `beforeTool` middleware, tool-call guardrail
+  or tool span (on an async or a synchronous tracer) was being opened when the turn was cancelled; that span is closed as
+  failed with `CancellationError()`. A turn cancelled while its last allowed step's tools run throws `CancellationError`,
+  not `StepLimitExceeded`. A synchronous tool that has started still runs to the end.
+  The cancellation tests no longer assume the model has started when `.step` arrives; they cover cancellation before the model
+  is called, during the call, during a retry wait and after a stream is dropped.
+- Streamed answers: a `ToolAgent` model call that is retried reports its `.step(n)` again before the next attempt, so a display
+  can drop the text deltas the failed attempt sent. The chat example now prints each answer once, from `.done`, so it shows the
+  answer of a model that only implements `complete` (it printed a blank line), the rewritten answer of an output guardrail, and
+  neither text sent before a tool call nor text from a failed attempt. Its `show(_:write:progress:)` passes the provisional
+  text of the model call in progress to a display that can replace it. The streaming guide shows the same pattern.
+- Telemetry flush: `OpenTelemetryTracer.flush()` now returns only after every span that ended before the call has been
+  exported or dropped, including a batch that was already being exported (it could return while that export was still
+  running). It throws the first export error among those batches after sending the rest. Batches are exported one at a time,
+  in the order their spans ended, so a slow collector no longer gets one concurrent export per full batch: at most `maxQueue`
+  spans wait and at most `batchSize` are being exported, and `dropped` counts the rest. A cancelled `flush` stops waiting and
+  throws `CancellationError`. The spans are still sent, and an export that has started is not cancelled. The interval timer
+  that a `flush` cancels no longer fires afterwards, which sent a span ended after the flush before its own interval.
+- SQLite text keeps every byte: `SQLiteDatabase` binds text parameters with their UTF-8 length and reads text columns by their
+  byte count, so a string containing NUL (`"a\u{0}b"`, `char(97,0,98)`) is no longer cut at the first NUL when written,
+  queried or read. Empty strings, SQL NULL and multibyte text are unchanged. `blobScan` now throws when a step fails instead
+  of ending the scan early as if it had finished.
+- Source compatibility with 0.2.0: `ToolAgent.init(name:llm:tools:settings:memory:retriever:conversation:tracer:queue:)` and
+  `ToolAgent.Settings.init(system:model:effort:maxTokens:maxSteps:memoryScope:recallK:recallChars:scopes:retrieveK:passageChars:toolResultChars:)`
+  are back as forwarding initializers, so code that stores them as functions compiles again. A call that either initializer
+  accepts still picks the current one. `swift package diagnose-api-breaking-changes 0.2.0` now reports no breaking changes.
+- JSON numbers follow RFC 8259: `JSON.parse` now refuses `+1`, `01`, `00`, `1.`, `1.e5` and `.5` (it read them as numbers), so
+  an MCP server answers them with its usual `-32700 parse error`. A `\u` escape must have four hex digits (`\u-000` read as NUL).
+  `NaN`, `Infinity` and `-Infinity` still read everywhere, and stored records written by `dump()` or the earlier Python
+  engine read back and rewrite to the same text. A `TypedTool` integer argument given `2.5` or `1e20` now answers
+  `FAIL: count: expected an integer`, naming the field, instead of `FAIL: arguments: The given data was not valid JSON.`.
+  Only a value that no integer type can hold is named, so a valid `Int64` such as `9e18` is not blamed for another field.
+  The docs now say that `argumentInfo` is keyed by coding key and that a nested type's entries give descriptions only.
+- Gemini CLI backend: a transcript with no `result` line now fails the run, as it does for Claude Code and Codex. Such a
+  transcript comes from a CLI that stopped early, and the adapter used to return its partial text as a success. With exit
+  code 0 its error is `exit 0`. A `result` whose `status` is `error` also fails the run, with the result's `error.message`
+  as the error text. It is classified like any other error, so a quota message marks the run as throttled. A `tool_result`
+  whose `status` is `error` now records that error on its entry in `RunResult.tools`. `StreamSummary` shows such a result as
+  `❌ <message>` instead of `✅ finished`. A successful Gemini turn is unchanged.
+  The Claude Code, Codex and Gemini parsers, `CLIStream` and `RetryingBackend` now have their own synthetic-transcript tests
+  that need no CLI login. Some of them run a stand-in process.
+- README: the install snippet asks for 0.3.0 and runs a tool agent with an offline fixture model, and the declarative sample
+  names the products it needs, including SwilChainMCP.
+- Agent terminal: a command never runs outside its folder. `AgentTerm.run` answers `FAIL: could not start a terminal`
+  when the root folder does not exist, and `Pty` returns nil for a missing `cwd`. Before, the child's failed `chdir` went
+  unnoticed and the command ran in the host's own working folder, unsandboxed when the sandbox was off.
+- Agent terminal: `term_read`, `term_write` and `term_run` keep showing new output once a session has filled its 20,000-line
+  scrollback. Before, every line dropped from the top of the scrollback shifted the rows under the read position, so later
+  output was skipped. `TermScreen.dropped` counts the dropped rows.
+- Agent terminal: `lines` below 10 now keeps the end of the output. `lines: 5` showed the first 5 lines and then
+  `… n lines omitted …`, with none of the last lines. At 10 and above, the reply still starts with the first 5 lines.
+- Agent terminal: an `AgentTerm.run` whose task is already cancelled answers `FAIL: cancelled; the command was not started`
+  and starts no command or session. Cancelled while a command runs, `run` stops waiting at once and the command stays a
+  session to read or stop, as before. When two reads wait on a session that exits, the host's log gets one exit line
+  (it got one per read).
+- Process helpers: `Sh.run` with a cancellation token that is already cancelled no longer starts the command, and still
+  returns -9. Before, the command ran until the first 50 ms check killed it. `Sh.stream` and `LineProc` close their pipes when
+  a launch fails and when the process has finished. Before, they leaked 2 and 6 descriptors per failed launch, and 1 and 2 per
+  finished run. A CLI backend call through `CLIStream` leaked 2.
+- On-device model: when a turn makes the same tool call more than once, `FoundationModelsLLM` now replays each call with its
+  own result, and a further identical call goes back to the agent. Before, every repeat got the last result, so the model
+  read two dice rolls of 4 and 2 as 2 and 2 and never asked for a third roll. A completion whose task is already cancelled
+  now throws `CancellationError` before it opens a session. Before, it ran the model, or on a Mac without the model it threw
+  the unavailable error after the availability check, which took about 5 seconds here. A completion cancelled during that
+  check also throws `CancellationError` and opens no session. Before, it went on to the model, or threw the unavailable
+  error. These are the only two checks: how a cancellation ends a model that is already running is up to FoundationModels
+  and is not verified. The docs now say that `toolChoice` cannot force a call and that `stream` delivers only the final event.
+- CI: the macOS 15 job also builds the tests with warnings as errors (two tests awaited the synchronous
+  `HTTPServer.listen(answer:)`), builds and runs `Tests/Consumer`, a client that uses plain imports only, and names each
+  failed test with its first assertion, or the test that was running when the process stopped. A macOS 26 job records the
+  OS, Xcode, Swift and SDK versions, runs the FoundationModels tests, fails when the replay or cancellation regression is
+  missing, skipped or failing, and checks that DocC documents `FoundationModelsLLM`. Another macOS 26 job reruns the
+  cancellation tests up to 25 times. Releases wait for both. The public API job reports unchanged, changed (a warning, as
+  before) or not compared. A missing baseline or a failed comparison now fails the job; before, it gave the warning for
+  changed API. The job runs on macOS 26, so `SwilChainFoundationModels` is compared once a release contains it. After each
+  push to `main` and weekly, extended checks report line coverage per product, run Thread Sanitizer on the concurrency
+  tests and benchmark retrieval and trace draining against the previous revision. `.github/ci.sh` runs each check locally.
 
 ## 0.2.0
 

@@ -76,6 +76,10 @@ public actor FairScheduler {
 
     /// One round: reap, pick up to the free slots, then for each picked job call `starting` (on this thread; a throw stops the
     /// round, jobs already started keep running) and start `body`. Returns the jobs started.
+    ///
+    /// Every picked job is claimed before the first `starting`. When `starting` throws, that job and the picked jobs after it
+    /// are claimed but not started, and the error replaces the result: ``busy`` lists the jobs that did start, and the caller
+    /// releases or lets expire the claims of the others.
     @discardableResult
     public func tick(_ candidates: @Sendable (Int) throws -> [Job], claim: @Sendable (Job) throws -> Bool, starting: @Sendable (Job) throws -> Void,
                      _ body: @escaping @Sendable (Job) -> Void) throws -> [Job] {
@@ -99,7 +103,8 @@ public actor FairScheduler {
         }
     }
 
-    /// Suspends until the current jobs have finished.
+    /// Suspends until no job is running, and returns at once when none is. A job started while it waits, before the running
+    /// ones have all finished, is waited for too, so stop starting jobs before waiting for them. Cancellation does not end the wait.
     public func waitAll() async {
         if finished.count == busy.count { _ = reap(); return }
         await withCheckedContinuation { waiters.append($0) }

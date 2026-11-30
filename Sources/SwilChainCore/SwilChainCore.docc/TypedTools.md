@@ -34,12 +34,15 @@ The model is offered this schema:
 
 An optional property is an optional argument. Strings, numbers, Booleans, `URL`, `UUID`, `Date` (ISO 8601), enums with raw
 values that are `CaseIterable`, arrays and nested types all work. A nested type that also conforms to ``ToolArguments``
-describes its own properties.
+describes its own properties. Arguments are named by their coding keys, and ``ToolArguments/argumentInfo`` is keyed by the
+same names, so a `CodingKeys` rename applies to both.
 
 ``ArgumentInfo`` adds what a type cannot say. A `description` is shown to the model. A `range` clamps an integer, and a
-`maxLength` refuses longer text. Both bounds apply before the tool runs, exactly as they do for a ``FunctionTool``'s
-``ToolParam``. When arguments do not decode, the tool answers with a `FAIL` message that names the field, such as
-`FAIL: missing argument 'stops[0].place'` or `FAIL: budget: expected Double`, and the model can correct its call.
+`maxLength` refuses longer text. Both bounds apply before the tool runs to the arguments of the tool's own `Arguments` type,
+exactly as they do for a ``FunctionTool``'s ``ToolParam``. A nested type's `argumentInfo` supplies descriptions only. When
+arguments do not decode, the tool answers with a `FAIL` message that names the field, such as
+`FAIL: missing argument 'stops[0].place'`, `FAIL: budget: expected Double` or `FAIL: days: expected an integer` (for `2.5`),
+and the model can correct its call. An integral number such as `2.0` decodes as an integer, and unknown keys are ignored.
 
 `JSONSchema(for:)` derives the same schema from any `Decodable` type, for instance for a structured answer
 (`CompletionRequest.outputSchema`).

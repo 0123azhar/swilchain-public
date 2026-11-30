@@ -293,17 +293,22 @@ public final class SQLiteRetriever: SyncDocumentIndex {
         try db.x("DELETE FROM rag_fts WHERE doc_id=?", docId)
     }
 
-    /// Store a vector for each passage. Does nothing without an embedder; a passage that fails stays keyword-only.
+    /// Store a vector for each passage. Does nothing without an embedder; a passage that fails stays keyword-only. A vector is
+    /// stored only while its passage still has the text that was embedded: a passage removed or replaced meanwhile (its row id
+    /// can be reused by the new passage) gets none from this call.
     @_spi(Internal) public func embed(_ passages: [(passage: Int, text: String)]) {
         guard !passages.isEmpty, let e = vectors.embedder() else { return }
         for p in passages {
             guard let v = e.embed(p.text, query: false) else { continue }
-            _ = try? db.blobPut("INSERT OR REPLACE INTO rag_vec(vec, chunk, doc_id, model) SELECT ?, rowid, doc_id, ? FROM rag_fts WHERE rowid=?",
-                                VectorMath.data(v), e.id, p.passage)
+            _ = try? db.blobPut("INSERT OR REPLACE INTO rag_vec(vec, chunk, doc_id, model) SELECT ?, rowid, doc_id, ? FROM rag_fts WHERE rowid=? AND text=?",
+                                VectorMath.data(v), e.id, p.passage, p.text)
         }
     }
 
     /// Embed passages that have no vector from the current model (indexed before it was installed, or the model changed).
+    /// Returns how many passages it tried, at most `limit`, including any the model could not embed: those stay keyword-only
+    /// and are tried again on every call, so the count does not reach 0 while one remains. A vector that another model's
+    /// embedding still in progress writes afterwards is not used by searches with this model, and the next call replaces it.
     @discardableResult
     public func embedPending(limit: Int = 200_000) throws -> Int {
         guard let e = vectors.embedder() else { return 0 }

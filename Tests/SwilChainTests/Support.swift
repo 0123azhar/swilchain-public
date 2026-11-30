@@ -82,3 +82,65 @@ struct ScriptedLLM: LLM {
 func toolResults(_ r: CompletionRequest) -> [String] {
     r.messages.filter { $0.role == .tool }.map { m in m.content.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined() }
 }
+
+/// A model whose first streamed call sends `prefix` and then fails with a transient transport error (a broken stream); every
+/// later streamed call, and every `complete`, answers `reply`, streamed as one text delta per word.
+struct PrefixThenFailLLM: LLM {
+    let id = "test:prefix-then-fail"
+    let prefix: String, reply: String
+    let streams = Locked(0)
+
+    func complete(_ request: CompletionRequest) async throws -> Completion {
+        Completion(message: Message(role: .assistant, content: [.text(reply)]), stopReason: .endTurn, usage: Usage(), model: id)
+    }
+
+    func stream(_ request: CompletionRequest) -> AsyncThrowingStream<CompletionEvent, Error> {
+        var n = 0
+        streams.withValue { $0 += 1; n = $0 }
+        return AsyncThrowingStream { [prefix, reply] c in
+            if n == 1 {
+                c.yield(.textDelta(prefix))
+                c.finish(throwing: SwilError.transport("\(id): the stream broke"))
+                return
+            }
+            for (i, w) in reply.split(separator: " ").enumerated() { c.yield(.textDelta((i == 0 ? "" : " ") + w)) }
+            c.yield(.done(Completion(message: Message(role: .assistant, content: [.text(reply)]), stopReason: .endTurn, usage: Usage(), model: id)))
+            c.finish()
+        }
+    }
+}
+
+/// A model that implements only `complete`, answering `reply`, so it streams through the default `LLM.stream`: no text, one `done`.
+struct DoneOnlyLLM: LLM {
+    let id = "test:done-only"
+    let reply: String
+    func complete(_ request: CompletionRequest) async throws -> Completion {
+        Completion(message: Message(role: .assistant, content: [.text(reply)]), stopReason: .endTurn, usage: Usage(), model: id)
+    }
+}
+
+/// A one-shot event a test waits for, at most `seconds`; `wait` reports whether it happened.
+actor Event {
+    private var fired = false
+    private var waiters: [Int: CheckedContinuation<Bool, Never>] = [:]
+    private var next = 0
+    func fire() {
+        fired = true
+        for w in waiters.values { w.resume(returning: true) }
+        waiters = [:]
+    }
+    func wait(seconds: Double = 5) async -> Bool {
+        if fired { return true }
+        next += 1
+        let id = next
+        Task { try? await Task.sleep(for: .seconds(seconds)); self.expire(id) }
+        return await withCheckedContinuation { waiters[id] = $0 }
+    }
+    private func expire(_ id: Int) { waiters.removeValue(forKey: id)?.resume(returning: false) }
+}
+
+/// Suspends until the calling task is cancelled (at most 5 seconds) and reports whether it was.
+func untilCancelled() async -> Bool {
+    let e = Event()
+    return await withTaskCancellationHandler { await e.wait() } onCancel: { Task { await e.fire() } }
+}

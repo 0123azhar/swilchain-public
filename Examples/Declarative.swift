@@ -1,6 +1,6 @@
-@_spi(Internal) import SwilChainAgents
-@_spi(Internal) import SwilChainCore
-@_spi(Internal) import SwilChainMCP
+import SwilChainAgents
+import SwilChainCore
+import SwilChainMCP
 
 /// A researcher built from components: instructions, an MCP server's tools, a calculator it delegates to, and a step limit.
 /// Pass `MCPServer("notes", command: …)` in place of a client to start a real server.

@@ -1,9 +1,9 @@
 import Foundation
-@_spi(Internal) import SwilChainAgents
-@_spi(Internal) import SwilChainCore
-@_spi(Internal) import SwilChainMemory
-@_spi(Internal) import SwilChainStore
-@_spi(Internal) import SwilChainTrace
+import SwilChainAgents
+import SwilChainCore
+import SwilChainMemory
+import SwilChainStore
+import SwilChainTrace
 
 /// The tip tool's arguments: the model sees their schema, and the tool gets them decoded.
 struct TipArguments: ToolArguments {
@@ -17,12 +17,14 @@ struct TipArguments: ToolArguments {
     ]
 }
 
-/// A chat session: each line is one streamed turn in the same thread, so the assistant remembers what was said, and its text
-/// is written as it arrives. The conversation is kept in SQLite at `databasePath`. Failed model calls are retried, and every
-/// turn is logged to the unified log and traced as signposts.
+/// A chat session: each line is one streamed turn in the same thread, so the assistant remembers what was said. `write` gets
+/// each answer once, followed by a newline, and `progress` the text of the model call in progress (see ``show(_:write:progress:)``).
+/// The conversation is kept in SQLite at `databasePath`. Failed model calls are retried, and every turn is logged to the unified
+/// log and traced as signposts.
 ///
 /// From a terminal: `try await chat(AnyIterator { readLine() }, databasePath: path, using: model) { print($0, terminator: "") }`.
-func chat(_ lines: some Sequence<String>, databasePath: String, using model: any LLM, write: (String) -> Void) async throws {
+func chat(_ lines: some Sequence<String>, databasePath: String, using model: any LLM, write: (String) -> Void,
+          progress: (String) -> Void = { _ in }) async throws {
     let database = SQLiteDatabase(path: { databasePath }) { connection in
         guard connection.exec("CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT)") else { throw SwilError.runtime(connection.errorMessage) }
     }
@@ -39,12 +41,33 @@ func chat(_ lines: some Sequence<String>, databasePath: String, using model: any
         Tracing(OSLogTracer())
     }
     for line in lines where !line.trimmingCharacters(in: .whitespaces).isEmpty {
-        for try await event in assistant.stream(AgentInput(text: line, thread: "chat")) {
-            switch event {
-            case .textDelta(let text): write(text)
-            case .done: write("\n")
-            default: continue
-            }
+        _ = try await show(assistant.stream(AgentInput(text: line, thread: "chat")), write: write, progress: progress)
+    }
+}
+
+/// Shows one streamed turn and returns its output. `write` gets the answer once, from `.done`: it is what `respond` returns,
+/// after output guardrails, even when the model sent no text deltas or the guardrails rewrote them. `progress` gets the whole
+/// provisional text of the model call in progress each time it changes, and "" when it is void: at the next step (after tool
+/// calls, or when a failed call is retried), at the answer, and when the turn throws. A display that can replace text shows
+/// it in place and swaps it for the answer; an append-only one, such as a terminal, leaves `progress` out.
+func show(_ events: AsyncThrowingStream<AgentEvent, Error>, write: (String) -> Void, progress: (String) -> Void = { _ in }) async throws -> AgentOutput {
+    var draft = ""
+    func set(_ text: String) {
+        guard text != draft else { return }
+        draft = text
+        progress(text)
+    }
+    defer { set("") }                // a turn that throws or is cancelled leaves no provisional text
+    for try await event in events {
+        switch event {
+        case .step: set("")
+        case .textDelta(let text): set(draft + text)
+        case .done(let output):
+            set("")
+            write(output.text + "\n")
+            return output
+        case .toolCall, .toolResult: continue
         }
     }
+    throw CancellationError()       // the consumer's task was cancelled: the stream ended without `.done`
 }

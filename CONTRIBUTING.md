@@ -12,9 +12,12 @@ The framework has no third-party dependencies, and its tests make no network or 
 ## Check a change
 
 ```sh
-swift build -Xswiftc -warnings-as-errors
+swift build --build-tests -Xswiftc -warnings-as-errors
 swift test                     # includes the Examples target
 ```
+
+CI runs the same checks through `.github/ci.sh`, which you can run too: `.github/ci.sh smoke` builds a client that uses
+plain imports only, and `.github/ci.sh` without arguments lists the others.
 
 ## Making a change
 

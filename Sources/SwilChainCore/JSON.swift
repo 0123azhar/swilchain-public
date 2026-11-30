@@ -148,6 +148,12 @@ public enum JSON: Equatable, Sendable {
 
     // ---------------------------------------------------------------- parse
     /// Parses a complete JSON value, returning nil for absent or malformed input (including anything after the value).
+    ///
+    /// Numbers follow RFC 8259 section 6, so `+1`, `01`, `1.` and `.5` are refused. An integer that fits in `Int` becomes
+    /// ``int(_:)``; any other number becomes ``double(_:)``, with an overflowing exponent read as an infinity. One extension
+    /// is accepted everywhere: `NaN`, `Infinity` and `-Infinity`, which ``dump(indent:)`` writes and stored records contain.
+    /// A `\u` escape takes exactly four hex digits; a lone surrogate becomes U+FFFD. Inside strings, unescaped control
+    /// characters and unknown escapes (`\x` reads as `x`) are tolerated, as model-written JSON can contain them.
     public static func parse(_ text: String?) -> JSON? {
         guard let text = text, !text.isEmpty else { return nil }
         var p = Parser(b: Array(text.utf8))
@@ -231,24 +237,41 @@ public enum JSON: Equatable, Sendable {
             }
         }
 
-        mutating func number() -> JSON? {
+        /// The number of ASCII digits skipped.
+        mutating func digits() -> Int {
             let start = i
-            var isFloat = false
-            while i < b.count {
-                let c = b[i]
-                if c == UInt8(ascii: ".") || c == UInt8(ascii: "e") || c == UInt8(ascii: "E") { isFloat = true }
-                else if !(c == UInt8(ascii: "-") || c == UInt8(ascii: "+") || (c >= 0x30 && c <= 0x39)) { break }
-                i += 1
-            }
-            guard i > start else { return nil }
-            let t = String(decoding: b[start..<i], as: UTF8.self)
-            if !isFloat, let v = Int(t) { return .int(v) }
-            if let d = Double(t) { return .double(d) }
-            return nil
+            while i < b.count, b[i] >= 0x30, b[i] <= 0x39 { i += 1 }
+            return i - start
         }
 
+        /// RFC 8259 section 6: `[ "-" ] ( "0" / digit1-9 *DIGIT ) [ "." 1*DIGIT ] [ ( "e" / "E" ) [ "-" / "+" ] 1*DIGIT ]`.
+        /// A leading zero ends the integer part, so `01` leaves `1` behind and the caller refuses it as trailing input.
+        mutating func number() -> JSON? {
+            let start = i
+            if i < b.count, b[i] == UInt8(ascii: "-") { i += 1 }
+            guard i < b.count, b[i] >= 0x30, b[i] <= 0x39 else { return nil }
+            if b[i] == 0x30 { i += 1 } else { _ = digits() }
+            var isFloat = false
+            if i < b.count, b[i] == UInt8(ascii: ".") {
+                i += 1
+                isFloat = true
+                guard digits() > 0 else { return nil }
+            }
+            if i < b.count, b[i] == UInt8(ascii: "e") || b[i] == UInt8(ascii: "E") {
+                i += 1
+                isFloat = true
+                if i < b.count, b[i] == UInt8(ascii: "+") || b[i] == UInt8(ascii: "-") { i += 1 }
+                guard digits() > 0 else { return nil }
+            }
+            let t = String(decoding: b[start..<i], as: UTF8.self)
+            if !isFloat, let v = Int(t) { return .int(v) }
+            return Double(t).map { .double($0) }
+        }
+
+        /// Exactly four hex digits (`UInt32(_:radix:)` alone would also take a sign, reading `\u-000` as NUL).
         mutating func hex4() -> UInt32? {
-            guard i + 4 <= b.count, let v = UInt32(String(decoding: b[i..<i + 4], as: UTF8.self), radix: 16) else { return nil }
+            guard i + 4 <= b.count, b[i..<i + 4].allSatisfy({ Character(Unicode.Scalar($0)).isHexDigit }),
+                  let v = UInt32(String(decoding: b[i..<i + 4], as: UTF8.self), radix: 16) else { return nil }
             i += 4
             return v
         }

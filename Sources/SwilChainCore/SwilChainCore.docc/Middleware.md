@@ -43,7 +43,8 @@ When a model call throws, the agent tells every middleware, in order, and the fi
 decides. ``RetryPolicy`` retries the errors that ``RetryPolicy/isTransient(_:)`` accepts: dropped connections, broken streams
 and HTTP 408, 409, 429 and 5xx. It waits `initialDelay` before the first retry and twice as long before each later one, up to
 `maxDelay`, and gives up after `maxAttempts` calls. Pass `retryIf:` to choose the errors yourself. Each attempt is its own `llm`
-span, so a trace shows the failed ones. A streamed call that is retried streams again from the start.
+span, so a trace shows the failed ones. A streamed call that is retried streams again from the start, after `.step` reports
+the same step again, so a display can drop the text that the failed attempt sent.
 
 ### Errors
 
@@ -59,9 +60,14 @@ A tool that fails does not throw. Its `FAIL: …` answer goes back to the model,
 ### Cancellation
 
 Cancelling the task that runs a turn, or stopping iteration of `agent.stream(_:)`, ends the turn with `CancellationError`. The
-agent checks for cancellation before each model call. A retry wait ends at once, and a cancelled turn is never retried, so
-`onError` never sees a cancellation. HTTP models cancel their request. A synchronous tool that has already started runs to the
-end, because it runs on a dispatch queue outside the task.
+agent checks for cancellation before each model call and each tool call, and before it records the answer, so a model that
+answers after the cancellation neither completes the turn nor starts its tools. A retry wait ends at once, and a cancelled turn
+is never retried, so `onError` never sees a cancellation. HTTP models cancel their request. A synchronous tool that has already
+started runs to the end, because it runs on a dispatch queue outside the task.
+
+A stream's turn runs in its own task, so it can still be unwinding (a synchronous tool finishing) after the consumer stops.
+A consumer whose own task is cancelled sees its stream end without `.done` and without an error. The `.step` event is
+reported before the model is called, so a turn cancelled at a step may never call the model.
 
 ## Topics
 

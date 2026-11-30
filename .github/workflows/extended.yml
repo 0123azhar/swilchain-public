@@ -1,0 +1,67 @@
+name: Extended checks
+
+# Slower checks that add evidence ordinary PR feedback does not: per-product coverage, Thread Sanitizer on the
+# concurrency tests, and a benchmark of this revision against a base on the same machine and corpus.
+# Run on a PR branch with: gh workflow run extended.yml --ref <branch> -f base=main
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Revision to benchmark against (default HEAD~1)
+        required: false
+        default: ''
+
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    name: Line coverage per product (macOS 26)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Record the toolchain
+        run: .github/ci.sh toolchain
+      - name: Measure coverage of Sources/SwilChain*
+        run: .github/ci.sh coverage
+
+  sanitizer:
+    name: Thread Sanitizer on the concurrency tests (macOS 26)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Record the toolchain
+        run: .github/ci.sh toolchain
+      - name: Run the cancellation, flush and scheduling tests with Thread Sanitizer
+        run: >-
+          .github/ci.sh test --sanitize=thread --scratch-path .build/tsan
+          --filter 'AgentStreamTests|InterruptionTests|ToolAgentMiddlewareTests|OpenTelemetryTracerTests|FairSchedulerTests|FoundationModelsLLMTests'
+
+  bench:
+    name: Retrieval and trace benchmark (macOS 26)
+    if: github.event_name != 'schedule'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Record the toolchain
+        run: .github/ci.sh toolchain
+      - name: Compare with the base revision
+        env:
+          BASE: ${{ inputs.base || github.event.before }}
+        run: |
+          base=${BASE:-HEAD~1}
+          [[ "$base" =~ ^0+$ ]] && base=HEAD~1
+          .github/ci.sh bench "$base" 5

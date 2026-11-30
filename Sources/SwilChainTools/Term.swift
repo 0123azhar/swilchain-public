@@ -34,6 +34,8 @@ import os
     @_spi(Internal) public var altScreen: Bool { state.withLockUnchecked { $0.altScreen } }
     @_spi(Internal) public var lines: [[TermCell]] { state.withLockUnchecked { $0.lines } }
     @_spi(Internal) public var scrollback: [[TermCell]] { state.withLockUnchecked { $0.scrollback } }
+    /// Rows removed from the top of the scrollback so far (by `maxScrollback` or ESC[3J): row `i` is row `i + dropped` of all output.
+    @_spi(Internal) public var dropped: Int { state.withLockUnchecked { $0.dropped } }
     @_spi(Internal) public var maxScrollback: Int {
         get { state.withLockUnchecked { $0.maxScrollback } }
         set { state.withLockUnchecked { $0.maxScrollback = newValue } }
@@ -67,6 +69,7 @@ private final class ScreenBuffer {
     private(set) var lines: [[TermCell]]              // the visible grid, rows × cols
     private(set) var scrollback: [[TermCell]] = []
     var maxScrollback = 5000
+    private(set) var dropped = 0
     private(set) var x = 0, y = 0
     private(set) var title = ""
     private(set) var cursorVisible = true, appCursorKeys = false, bracketedPaste = false, altScreen = false
@@ -262,7 +265,7 @@ private final class ScreenBuffer {
 
     private func pushScrollback(_ l: [TermCell]) {
         scrollback.append(l)
-        if scrollback.count > maxScrollback { scrollback.removeFirst(scrollback.count - maxScrollback) }
+        if scrollback.count > maxScrollback { dropped += scrollback.count - maxScrollback; scrollback.removeFirst(scrollback.count - maxScrollback) }
     }
     private func index() {
         wrapPending = false
@@ -349,7 +352,7 @@ private final class ScreenBuffer {
             case 0: erase(y, x, cols); for r in (y + 1)..<max(y + 1, rows) { erase(r, 0, cols) }
             case 1: for r in 0..<y { erase(r, 0, cols) }; erase(y, 0, x + 1)
             case 2: for r in 0..<rows { erase(r, 0, cols) }
-            case 3: scrollback = []
+            case 3: dropped += scrollback.count; scrollback = []
             default: break
             }
             wrapPending = false
@@ -456,11 +459,12 @@ private final class ScreenBuffer {
     private let writer = DispatchQueue(label: "studio.pty.write")
     private let queue: DispatchQueue
 
+    /// Nil when `args[0]` is not executable or the folder `cwd` does not exist.
     @_spi(Internal) public init?(_ args: [String], cwd: String, env: [String: String], cols: Int, rows: Int, queue: DispatchQueue = .main,
                  onData: (@Sendable ([UInt8]) -> Void)? = nil, onExit: (@Sendable (Int32) -> Void)? = nil) {
         self.queue = queue
         state = OSAllocatedUnfairLock(initialState: State(onData: onData, onExit: onExit))
-        guard let exe = args.first, FileManager.default.isExecutableFile(atPath: exe) else { return nil }
+        guard let exe = args.first, FileManager.default.isExecutableFile(atPath: exe), Files.isDir(cwd) else { return nil }
         var size = winsize(ws_row: UInt16(max(1, rows)), ws_col: UInt16(max(2, cols)), ws_xpixel: 0, ws_ypixel: 0)
         // Everything the child needs is allocated before the fork: after it, only async-signal-safe calls are allowed.
         let argv = args.map { strdup($0) } + [nil]
@@ -475,7 +479,7 @@ private final class ScreenBuffer {
             sigprocmask(SIG_SETMASK, &unblocked, nil)       // a pool or dispatch thread blocks signals; ctrl-c must reach the command
             var f: Int32 = 3
             while f < maxFd { Darwin.close(f); f += 1 }       // the app's files and sockets stay out of the shell
-            _ = chdir(dir)
+            if chdir(dir) != 0 { _exit(127) }               // never run the command in the host's own folder
             execve(argv[0], argv, envp)
             _exit(127)
         }

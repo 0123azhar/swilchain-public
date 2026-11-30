@@ -56,6 +56,8 @@ public final class HTTPListener: Sendable {
 public enum HTTPServer: Sendable {
     /// Maximum accepted request body size in bytes.
     public static let maxBody = 1_048_576
+    // Preserve the original ceiling for the request line and headers, including the final CRLF.
+    private static let maxHeadBytes = 1_048_576
 
     /// Headers every answer should carry: no sniffing, no framing (clickjacking), no referrer leaks, HTTPS only.
     @_spi(Internal) public static let secureHeaders = ["X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
@@ -129,16 +131,17 @@ public enum HTTPServer: Sendable {
         try await Blocking.run { try listen(host: host, port: port, queue: queue, idleTimeout: idleTimeout, respond: respond) }
     }
 
-    /// Read one HTTP/1.1 request (headers + Content-Length body, at most 1 MB), answer it, close.
+    /// Read one HTTP/1.1 request with independently bounded headers and body, answer it, close.
     static func serveConnection(_ c: NWConnection, _ buf: Data, _ answer: @escaping @Sendable (HTTPRequest) -> HTTPResponse) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, err in
             var buf = buf
             if let d = data { buf.append(d) }
-            if err != nil || buf.count > maxBody { c.cancel(); return }
+            if err != nil { c.cancel(); return }
             guard let sep = buf.range(of: Data("\r\n\r\n".utf8)) else {
-                if done { c.cancel() } else { serveConnection(c, buf, answer) }
+                if done || buf.count >= maxHeadBytes { c.cancel() } else { serveConnection(c, buf, answer) }
                 return
             }
+            guard sep.upperBound <= maxHeadBytes else { c.cancel(); return }
             let head = String(decoding: buf[..<sep.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
             var headers: [String: String] = [:]
             for line in head.dropFirst() {

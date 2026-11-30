@@ -9,6 +9,7 @@
 // what is worth remembering is the caller's decision (Memory.remember). Recalled and retrieved text is untrusted data: it goes in
 // its own user message marked as reference data, never in the system prompt, and passages flagged as injection suspects are dropped.
 import Foundation
+import os
 @_spi(Internal) import SwilChainCore
 
 /// Alternates model completions and tool calls until the model answers or exhausts its step budget.
@@ -108,7 +109,8 @@ public actor ToolAgent: Agent {
     /// One turn. `data` of the output: "steps" (LLM calls), "tools" (names called, in order) and "usage" (summed). The turn
     /// runs with `AgentContext.current` set to this agent, the input's thread and one level deeper than its caller. A guardrail
     /// that blocks the input or the answer throws `GuardrailBlocked`; the turn is then not added to the history. A turn still
-    /// calling tools after `maxSteps` model calls throws ``StepLimitExceeded``, and a cancelled turn throws `CancellationError`.
+    /// calling tools after `maxSteps` model calls throws ``StepLimitExceeded``, and a cancelled turn throws `CancellationError`, adds
+    /// nothing to the history and starts no more model or tool calls.
     public func respond(_ input: AgentInput) async throws -> AgentOutput { try await run(input, emit: nil) }
 
     /// One turn, streamed: each model call streams its text, and tool calls and answers are reported as they happen.
@@ -160,7 +162,7 @@ public actor ToolAgent: Agent {
             emit?(.step(step))
             let request = CompletionRequest(messages: messages, tools: specs, model: s.model, effort: s.effort, maxTokens: s.maxTokens,
                                             temperature: s.temperature)
-            let c = try await callModel(request, context, emit)
+            let c = try await callModel(request, step: step, context, emit)
             usage.input += c.usage.input
             usage.cached += c.usage.cached
             usage.output += c.usage.output
@@ -168,6 +170,7 @@ public actor ToolAgent: Agent {
             messages.append(c.message)
             guard !c.message.toolCalls.isEmpty else {
                 let answer = guardrails.isEmpty ? Self.text(c.message) : try await Guardrails.output(guardrails, Self.text(c.message), context: context)
+                try Task.checkCancellation()           // a model that answered after the cancellation does not complete the turn
                 if let conv = conversation {
                     try await conv.append(input.thread, [ChatTurn(role: "user", text: text, at: asked), ChatTurn(role: "assistant", text: answer, at: now())])
                 }
@@ -178,13 +181,15 @@ public actor ToolAgent: Agent {
             let calls = c.message.toolCalls
             called += calls.map { $0.name }
             let results = try await runTools(calls, thread: input.thread, context: context, emit: emit)
+            try Task.checkCancellation()               // cancelled while the last step's tools ran: not over the step limit
             for (call, result) in zip(calls, results) { messages.append(Message(role: .tool, content: [.text(result)], toolCallId: call.id)) }
         }
         throw StepLimitExceeded(agent: name, steps: steps)
     }
 
-    /// One model call through the middleware, retried while the middleware asks. Each attempt is an `llm` span.
-    private func callModel(_ request: CompletionRequest, _ context: AgentContext, _ emit: (@Sendable (AgentEvent) -> Void)?) async throws -> Completion {
+    /// One model call through the middleware, retried while the middleware asks. Each attempt is an `llm` span, and a retry
+    /// reports `step` again before it starts.
+    private func callModel(_ request: CompletionRequest, step: Int, _ context: AgentContext, _ emit: (@Sendable (AgentEvent) -> Void)?) async throws -> Completion {
         let request = middleware.isEmpty ? request : try await Middlewares.request(middleware, request, context: context)
         var attempt = 0
         while true {
@@ -196,6 +201,7 @@ public actor ToolAgent: Agent {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 guard case .retry(let delay) = await Middlewares.recovery(middleware, error, attempt: attempt, context: context) else { throw error }
                 try await Task.sleep(for: delay)
+                emit?(.step(step))
             }
         }
     }
@@ -258,30 +264,48 @@ public actor ToolAgent: Agent {
         }
     }
 
+    /// The end of a tool span whose tool did not start because the turn was cancelled.
+    static let cancelledEnd = SpanEnd(ok: false, error: "\(CancellationError())")
+
     /// One tool call through the middleware, the guardrails, its span and the dispatch path; the answer is cut to
     /// `toolResultChars`. A call a guardrail blocks or answers does not run, has no span and skips `afterTool`.
     nonisolated func runTool(_ requested: ToolCall, thread: String, context: AgentContext, emit: (@Sendable (AgentEvent) -> Void)?) async throws -> String {
+        try Task.checkCancellation()                   // a cancelled turn starts no more tools
         let call = middleware.isEmpty ? requested : try await Middlewares.toolCall(middleware, requested, context: context)
+        try Task.checkCancellation()                   // cancelled while a beforeTool middleware ran
         emit?(.toolCall(call))
         let cap = settings.toolResultChars
         var result: String
         if !guardrails.isEmpty, let answer = try await Guardrails.toolCall(guardrails, call, context: context) {
             result = answer.cut(cap)
         } else {
+            try Task.checkCancellation()               // cancelled while a tool-call guardrail ran
             let tracer = self.tracer, attrs = SpanAttributes(scope: thread, ref: name), parent = SpanContext.current.get()
             let tool = tools[call.name]
             if let tracer = tracer as? any SyncTracer, tool == nil || tool is any SyncTool {
                 let sync = tool as? any SyncTool
-                result = try await Blocking.run(on: queue) { () -> String in
-                    let span = tracer.open("tool", call.name, attrs, parent: parent, started: nil)
-                    tracer.push(span)
-                    defer { tracer.pop() }
-                    let r = Self.invoke(sync, call)
-                    tracer.close(span, Self.end(r))
-                    return r
-                }
+                // The work runs on `queue`, outside the task, so the task's cancellation reaches it through this flag.
+                let cancelled = OSAllocatedUnfairLock(initialState: false)
+                result = try await withTaskCancellationHandler {
+                    try await Blocking.run(on: queue) { () -> String in
+                        let span = tracer.open("tool", call.name, attrs, parent: parent, started: nil)
+                        if cancelled.withLock({ $0 }) {        // cancelled before the tool started: it does not start
+                            tracer.close(span, Self.cancelledEnd)
+                            throw CancellationError()
+                        }
+                        tracer.push(span)
+                        defer { tracer.pop() }
+                        let r = Self.invoke(sync, call)       // a started synchronous tool runs to the end
+                        tracer.close(span, Self.end(r))
+                        return r
+                    }
+                } onCancel: { cancelled.withLock { $0 = true } }
             } else {
                 let span = await tracer.openSpan("tool", call.name, attrs, parent: parent, started: nil)
+                if Task.isCancelled {                          // cancelled while the span opened: the tool does not start
+                    await tracer.closeSpan(span, Self.cancelledEnd)
+                    throw CancellationError()
+                }
                 result = await SpanContext.current.withValue(span) { await Self.invoke(tool, call) }
                 await tracer.closeSpan(span, Self.end(result))
             }
@@ -357,5 +381,32 @@ extension ToolAgent {
     public init(name: String, llm: any LLM, queue: DispatchQueue = DispatchQueue(label: "swilchain.tool-agent"),
                 @AgentBuilder _ components: () throws -> AgentComponents) async throws {
         try self.init(name: name, llm: llm, configuration: await AgentConfiguration.build(components), queue: queue)
+    }
+}
+
+// Source compatibility with 0.2.0: its initializers, kept so code that refers to them by name (`ToolAgent.init(name:llm:tools:…)`)
+// still compiles. They keep their 0.2.0 defaults and are disfavoured, so a call that either initializer accepts picks the current one.
+extension ToolAgent {
+    /// The 0.2.0 initializer, without guardrails or middleware. Prefer
+    /// ``init(name:llm:tools:settings:memory:retriever:conversation:tracer:guardrails:middleware:queue:)``.
+    @_disfavoredOverload
+    public init(name: String, llm: any LLM, tools: [any Tool] = [], settings: Settings = Settings(), memory: (any Memory)? = nil,
+                retriever: (any Retriever)? = nil, conversation: (any ConversationMemory)? = nil, tracer: any Tracer = NoopTracer(),
+                queue: DispatchQueue = DispatchQueue(label: "swilchain.tool-agent")) {
+        self.init(name: name, llm: llm, tools: tools, settings: settings, memory: memory, retriever: retriever,
+                  conversation: conversation, tracer: tracer, guardrails: [], middleware: [], queue: queue)
+    }
+}
+
+extension ToolAgent.Settings {
+    /// The 0.2.0 initializer: `temperature` is nil and `parallelToolCalls` takes its default. Prefer
+    /// ``init(system:model:effort:maxTokens:temperature:maxSteps:memoryScope:recallK:recallChars:scopes:retrieveK:passageChars:toolResultChars:parallelToolCalls:)``.
+    @_disfavoredOverload
+    public init(system: String = "", model: String? = nil, effort: String? = nil, maxTokens: Int? = nil, maxSteps: Int = 8,
+                memoryScope: String = "shared", recallK: Int = 5, recallChars: Int = 4000, scopes: [String] = ["shared"],
+                retrieveK: Int = 5, passageChars: Int = 1200, toolResultChars: Int = 8000) {
+        self.init(system: system, model: model, effort: effort, maxTokens: maxTokens, temperature: nil, maxSteps: maxSteps,
+                  memoryScope: memoryScope, recallK: recallK, recallChars: recallChars, scopes: scopes, retrieveK: retrieveK,
+                  passageChars: passageChars, toolResultChars: toolResultChars)
     }
 }

@@ -83,10 +83,23 @@ public final class SQLiteDatabase: SyncKeyValueStore {
             case .bool(let v): sqlite3_bind_int64(st, i, v ? 1 : 0)
             case .int(let v): sqlite3_bind_int64(st, i, Int64(v))
             case .double(let v): sqlite3_bind_double(st, i, v)
-            case .string(let v): sqlite3_bind_text(st, i, v, -1, SQLITE_TRANSIENT)
-            case let v: sqlite3_bind_text(st, i, v.dump(), -1, SQLITE_TRANSIENT)
+            case .string(let v): bindText(st, i, v)
+            case let v: bindText(st, i, v.dump())
             }
         }
+    }
+
+    // Explicit byte length: a C-string conversion would stop at the first NUL.
+    private static func bindText(_ st: OpaquePointer?, _ i: Int32, _ s: String) {
+        s.utf8CString.withUnsafeBufferPointer {
+            _ = sqlite3_bind_text64(st, i, $0.baseAddress, sqlite3_uint64($0.count - 1), SQLITE_TRANSIENT, UInt8(SQLITE_UTF8))
+        }
+    }
+
+    // Text by its byte count (column_text before column_bytes, as SQLite requires), not up to the first NUL.
+    private static func columnText(_ st: OpaquePointer?, _ i: Int32) -> String {
+        guard let p = sqlite3_column_text(st, i) else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: p, count: Int(sqlite3_column_bytes(st, i))), as: UTF8.self)
     }
 
     private static func failure(_ c: SQLiteConnection, _ sql: String) -> SwilError {
@@ -114,7 +127,10 @@ public final class SQLiteDatabase: SyncKeyValueStore {
         guard sqlite3_prepare_v2(c.h, sql, -1, &st, nil) == SQLITE_OK else { throw Self.failure(c, sql) }
         defer { sqlite3_finalize(st) }
         Self.bind(st, args)
-        while sqlite3_step(st) == SQLITE_ROW {
+        while true {
+            let rc = sqlite3_step(st)
+            if rc == SQLITE_DONE { return }
+            guard rc == SQLITE_ROW else { throw Self.failure(c, sql) }
             each(Int(sqlite3_column_int64(st, 0)), UnsafeRawBufferPointer(start: sqlite3_column_blob(st, 1), count: Int(sqlite3_column_bytes(st, 1))))
         }
     }
@@ -139,7 +155,7 @@ public final class SQLiteDatabase: SyncKeyValueStore {
                 case SQLITE_INTEGER: o[name] = .int(Int(sqlite3_column_int64(st, i)))
                 case SQLITE_FLOAT: o[name] = .double(sqlite3_column_double(st, i))
                 case SQLITE_NULL: o[name] = .null
-                default: o[name] = .string(String(cString: sqlite3_column_text(st, i)))
+                default: o[name] = .string(Self.columnText(st, i))
                 }
             }
             rows.append(.object(o))

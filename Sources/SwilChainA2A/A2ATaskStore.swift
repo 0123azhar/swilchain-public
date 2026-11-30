@@ -1,5 +1,6 @@
-// A2A task stores: the server's tasks as one JSON value {tasks: {id: task}, context: contextId of the agent conversation}. A task is
-// {id, context, client, state, created, at, user: {id, text, data}, reply?}. Every write prunes first, so retention cannot be skipped.
+// A2A task stores: the server's tasks as one JSON value {tasks: {id: task}, context: contextId of the agent conversation, client: the
+// client of that conversation}. A task is {id, context, client, state, created, at, user: {id, text, data}, reply?}.
+// Every write prunes first, so retention cannot be skipped.
 import Foundation
 @_spi(Internal) import SwilChainCore
 
@@ -30,11 +31,19 @@ public protocol A2ATaskStore: AnyObject, Sendable {
     /// The whole store; `[:]` when empty.
     func load() async -> JSON
     /// Read, prune, change and write as one step (requests and the turn consumer both write).
+    /// There is no failure result: a store that cannot save answers as if it had (see `KVTaskStore`).
     @discardableResult
     func mutate<T: Sendable>(_ f: @escaping @Sendable (inout JSON) -> T) async -> T
 }
 
 /// Runs each read-modify-write without suspension on an executor for blocking store I/O.
+///
+/// Best effort: a backing-store error is not reported. `load()` answers `[:]` when the value cannot be read. `mutate`
+/// answers as if its change had been saved: it applies the change to an empty store when the value cannot be read, and
+/// the change is lost when it cannot be written. So `A2AServer` can acknowledge a task it never saved, which a later
+/// GetTask answers with task not found and whose turn never runs. A task whose turn start or end was not saved stays
+/// `submitted` or `working`, and counts toward `maxWaiting`, until the next `recover()`, although its agent may have
+/// answered. `InMemoryTaskStore` cannot fail but keeps nothing across a restart.
 public actor KVTaskStore: A2ATaskStore {
     private let store: any SyncKeyValueStore, key: String
     public let retention: A2ARetention

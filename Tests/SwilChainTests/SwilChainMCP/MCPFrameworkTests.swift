@@ -43,6 +43,17 @@ final class MCPFrameworkTests: Base {
         XCTAssertEqual(JSON.parse(String(decoding: batch.body, as: UTF8.self))?.arr.map { $0["id"].int }, [1, 2])
     }
 
+    // Wire JSON: a number outside RFC 8259's grammar is a JSON-RPC parse error, on both transports.
+    func testANonJSONNumberIsAParseError() {
+        let server = MCPToolServer(name: "demo", instructions: "", registry: reg)
+        let parseError = #"{"error":{"code":-32700,"message":"parse error"},"id":null,"jsonrpc":"2.0"}"#
+        XCTAssertEqual(server.handleLine(#"{"jsonrpc":"2.0","id":01,"method":"ping"}"#), parseError)
+        XCTAssertEqual(server.handleLine(#"{"jsonrpc":"2.0","id":.5,"method":"ping"}"#), parseError)
+        XCTAssertEqual(JSON.parse(server.handleLine(#"{"jsonrpc":"2.0","id":7,"method":"ping","params":{"x":1e-05}}"#)!)?["id"], 7)
+        let post = server.http(HTTPRequest(method: "POST", path: "/mcp", body: Data(#"{"jsonrpc":"2.0","id":+1,"method":"ping"}"#.utf8)))
+        XCTAssertEqual(post.status, 400)
+    }
+
     func testRemoteToolsAreToolValues() async throws {
         let sent = Locked<[JSON]>([])
         let client = MCPClient("Demo", client: "test") { ("/usr/bin/false", [], nil) }

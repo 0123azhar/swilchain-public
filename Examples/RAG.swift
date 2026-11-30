@@ -1,7 +1,7 @@
-@_spi(Internal) import SwilChainAgents
-@_spi(Internal) import SwilChainCore
-@_spi(Internal) import SwilChainRAG
-@_spi(Internal) import SwilChainStore
+import SwilChainAgents
+import SwilChainCore
+import SwilChainRAG
+import SwilChainStore
 
 /// Indexes a field note in the caller's database and answers from the matching passages.
 func askFieldGuide(_ question: String, databasePath: String, using model: any LLM) async throws -> String {
