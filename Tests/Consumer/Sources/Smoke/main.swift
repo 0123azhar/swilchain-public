@@ -69,6 +69,20 @@ try await tracer.flush()
 let exportedSpans = await exported.spans
 expect(exportedSpans == 1, "telemetry flush exported \(exportedSpans) spans")
 
+// The built-in web downloader with a client-chosen User-Agent, and the stored default, both usable as a WebTools.Fetch.
+let ownAgent: WebTools.Fetch = WebTools.httpFetch(userAgent: "Smoke/1")
+let stockAgent: WebTools.Fetch = WebTools.httpFetch
+_ = (WebTools(fetch: ownAgent), WebTools(fetch: stockAgent), WebDocumentLoader(approvedDomains: { [] }, userAgent: "Smoke/1"))
+
+// A host's own MCP server name, and activity lines that show its tools without the prefix.
+expect(MCPLaunch(command: "srv", args: [], env: [:]).serverName == MCPLaunch.defaultServerName, "MCPLaunch default name changed")
+let named = MCPLaunch(command: "srv", args: [], env: [:], serverName: "smoke")
+let toolLine = #"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__smoke__file_read","input":{"path":"a"}}]}}"#
+expect(StreamSummary.line(toolLine, hostServer: named.serverName) == "🔧 file_read a", "StreamSummary hostServer")
+let summarize: (String) -> String? = StreamSummary.line                       // 0.3.x function references still resolve
+let launch: (String, [String], [String: String]) -> MCPLaunch = MCPLaunch.init(command:args:env:)
+expect(summarize(toolLine) == "🔧 mcp__smoke__file_read a" && launch("srv", [], [:]).serverName == "studio", "0.3.x references")
+
 // One public type from each remaining product, so a product that stops exporting it fails to build here.
 let linked: [Any.Type] = [A2AServer.self, ClaudeCodeBackend.self, CoreMLEmbedder.self, HTTPServer.self, MCPClient.self,
                           RetrieverMemory.self, AgentTerm.self, SQLiteCheckpointer.self]

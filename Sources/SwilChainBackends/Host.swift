@@ -50,12 +50,39 @@ public struct MCPLaunch: Sendable {
     public var args: [String]
     /// Environment entries supplied to the server process.
     public var env: [String: String]
-    /// Describes a stdio tool server launch.
+    /// The name every CLI registers this server under, default ``defaultServerName``.
+    ///
+    /// Models see it in qualified tool names (`mcp__<name>__<tool>`), Claude Code's `--allowedTools` and Codex's `mcp_servers.<name>`
+    /// keys use it, and recorded tool names keep it. Use 1–32 lowercase letters, digits and hyphens, starting with a letter or
+    /// digit: a run with any other name throws before the CLI starts. An extra server with the same id is left out, so the host's
+    /// own server always keeps this name. Pass the same name as `hostServer` to ``CLIStream/run(_:stdin:cwd:timeoutS:env:hostServer:activity:isCancelled:onLine:)``
+    /// and ``StreamSummary/line(_:hostServer:)`` so activity lines show the host's tools without the prefix.
+    public var serverName: String
+    /// The server name used when a host does not choose one: `studio`.
+    public static let defaultServerName = "studio"
+
+    /// Describes a stdio tool server launch, registered as ``defaultServerName``.
     public init(command: String, args: [String], env: [String: String]) {
+        self.init(command: command, args: args, env: env, serverName: MCPLaunch.defaultServerName)
+    }
+
+    /// Describes a stdio tool server launch, registered as `serverName`.
+    public init(command: String, args: [String], env: [String: String], serverName: String) {
         self.command = command
         self.args = args
         self.env = env
+        self.serverName = serverName
     }
+
+    /// `serverName`, or an error naming it when a CLI configuration key or a qualified tool name could not carry it intact
+    /// (Codex reads dots as TOML key separators; Claude Code splits tool names on `__`).
+    func checkedServerName() throws -> String {
+        guard Self.serverNameRx.test(serverName) else {
+            throw SwilError.value("invalid MCP server name \(J(serverName).dump()): use 1-32 lowercase letters, digits and hyphens")
+        }
+        return serverName
+    }
+    static let serverNameRx = Rx(#"\A[a-z0-9][a-z0-9-]{0,31}\z"#)
 }
 
 /// Supplies live settings, process execution and observations to CLI backends.

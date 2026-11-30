@@ -25,8 +25,9 @@ public struct GeminiBackend: SyncAgentBackend {
         var settings: JSON = [:]
         if let role = spec.mcpRole {
             let m = host.mcpCommand(role: role, project: spec.project, run: spec.workId, actor: "agent:\(spec.role)@\(name)")
-            var servers: JSON = ["studio": ["command": J(m.command), "args": J(m.args), "env": J(m.env), "trust": true]]
-            for x in host.extraMCPServers() {
+            let server = try m.checkedServerName()
+            var servers: JSON = [server: ["command": J(m.command), "args": J(m.args), "env": J(m.env), "trust": true]]
+            for x in host.extraMCPServers() where x["id"].s != server {          // the host's own server keeps its name
                 servers[x["id"].s] = x["url"].s.isEmpty
                     ? ["command": x["command"], "args": x["args"], "env": x["env"], "trust": true]
                     : ["url": x["url"], "type": "http", "trust": true]

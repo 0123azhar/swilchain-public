@@ -2,7 +2,7 @@
 @_spi(Internal) import SwilChainCore
 import Foundation
 
-/// Terminal sessions an agent runs through the studio: each command gets its own pty and screen model, so progress bars and
+/// Terminal sessions an agent runs through a host app: each command gets its own pty and screen model, so progress bars and
 /// colours collapse to the text a person would see. Commands that outlive their wait stay as sessions to read, type into or stop.
 public actor AgentTerm {
     private struct Session: Sendable {
@@ -198,6 +198,6 @@ public actor AgentTerm {
         ]
     }
 
-    /// The term_* tools over this terminal.
+    /// The term_* tools over this terminal: the same tools and descriptions as ``tools(_:)``.
     public nonisolated var tools: [FunctionTool] { Self.tools { self } }
 }

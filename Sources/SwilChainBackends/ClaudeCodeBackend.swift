@@ -32,13 +32,14 @@ public struct ClaudeCodeBackend: SyncAgentBackend {
         var allowed = tools
         if let role = spec.mcpRole {
             let m = host.mcpCommand(role: role, project: spec.project, run: spec.workId, actor: "agent:\(spec.role)@\(name)")
-            var servers: JSON = ["studio": ["command": J(m.command), "args": J(m.args), "env": J(m.env)]]
-            for x in host.extraMCPServers() {
+            let server = try m.checkedServerName()
+            var servers: JSON = [server: ["command": J(m.command), "args": J(m.args), "env": J(m.env)]]
+            for x in host.extraMCPServers() where x["id"].s != server {          // the host's own server keeps its name
                 servers[x["id"].s] = x["url"].s.isEmpty ? ["command": x["command"], "args": x["args"], "env": x["env"]] : ["type": "http", "url": x["url"]]
                 allowed.append("mcp__\(x["id"].s)")
             }
             args += ["--mcp-config", (["mcpServers": servers] as JSON).dump()]
-            allowed.append("mcp__studio")
+            allowed.append("mcp__\(server)")
         }
         if !allowed.isEmpty { args += ["--allowedTools", allowed.joined(separator: ",")] }
         if let e = spec.effort { args += ["--effort", e] }           // chosen by the owner

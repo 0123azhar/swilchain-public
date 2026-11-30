@@ -17,9 +17,20 @@ public enum CLIStream: Sendable {
     }
 
     /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
-    /// `activity` (when given) gets a start line and a readable line per stream event.
+    /// `activity` (when given) gets a start line and a readable line per stream event, which shows the tools of the
+    /// ``MCPLaunch/defaultServerName`` server without their server prefix.
     public static func run(_ args: [String], stdin: String, cwd: String, timeoutS: Double, env: [String: String],
                            activity: ((String) -> Void)?, isCancelled: () throws -> Bool,
+                           onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
+        try run(args, stdin: stdin, cwd: cwd, timeoutS: timeoutS, env: env, hostServer: MCPLaunch.defaultServerName,
+                activity: activity, isCancelled: isCancelled, onLine: onLine)
+    }
+
+    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
+    /// `activity` (when given) gets a start line and a readable line per stream event, which shows the tools of `hostServer`
+    /// (the host's ``MCPLaunch/serverName``) without their server prefix.
+    public static func run(_ args: [String], stdin: String, cwd: String, timeoutS: Double, env: [String: String],
+                           hostServer: String, activity: ((String) -> Void)?, isCancelled: () throws -> Bool,
                            onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
         guard let p = LineProc(args, cwd: cwd, env: env) else { return (127, "", "cannot launch \(args.first ?? "")") }
         // Off this thread: a CLI that never reads a > 64 KB prompt would otherwise block before the deadline loop starts.
@@ -32,7 +43,7 @@ public enum CLIStream: Sendable {
             switch p.next(timeout: 1) {
             case .eof: break loop
             case .line(let l):
-                if let log = activity, let a = StreamSummary.line(l) { log(a) }
+                if let log = activity, let a = StreamSummary.line(l, hostServer: hostServer) { log(a) }
                 try onLine(l)
             case .timeout: break
             }
@@ -51,7 +62,12 @@ public enum CLIStream: Sendable {
 /// Extracts human-readable activity from provider stream events.
 public enum StreamSummary: Sendable {
     /// Turn one stream-json line (Claude or Codex, and Gemini's `result` and `error`) into a short readable line, or nil to skip it.
-    public static func line(_ line: String) -> String? {
+    /// Tools of the ``MCPLaunch/defaultServerName`` server show by tool name alone; other servers' tools keep their server.
+    public static func line(_ line: String) -> String? { self.line(line, hostServer: MCPLaunch.defaultServerName) }
+
+    /// Turn one stream-json line (Claude or Codex, and Gemini's `result` and `error`) into a short readable line, or nil to skip it.
+    /// Tools of `hostServer` (the host's ``MCPLaunch/serverName``) show by tool name alone; other servers' tools keep their server.
+    public static func line(_ line: String, hostServer: String) -> String? {
         guard let m = JSON.parse(line) else { return nil }
         func clip(_ s: String) -> String { s.trimmed.replacingOccurrences(of: "\n", with: " ").cut(300) }
         switch m["type"].s {
@@ -64,7 +80,8 @@ public enum StreamSummary: Sendable {
                 case "tool_use":
                     let i = c["input"]
                     let arg = firstNonEmpty(i["file_path"].s, i["path"].s, i["command"].s, i["pattern"].s, i["query"].s, i["url"].s, i["description"].s, i["device"].s, i["platform"].s)
-                    out.append("🔧 \(c["name"].s.replacingOccurrences(of: "mcp__studio__", with: "")) \(clip(arg))")
+                    let name = c["name"].s, own = "mcp__\(hostServer)__"
+                    out.append("🔧 \(name.hasPrefix(own) ? String(name.dropFirst(own.count)) : name) \(clip(arg))")
                 default: break
                 }
             }
@@ -82,7 +99,7 @@ public enum StreamSummary: Sendable {
             case "mcp_tool_call":
                 let i = it["arguments"]
                 let arg = firstNonEmpty(i["path"].s, i["command"].s, i["pattern"].s, i["query"].s, i["url"].s, i["device"].s, i["platform"].s)
-                return done ? nil : "🔧 \(it["server"].s == "studio" ? "" : it["server"].s + ".")\(it["tool"].s) \(clip(arg))"
+                return done ? nil : "🔧 \(it["server"].s == hostServer ? "" : it["server"].s + ".")\(it["tool"].s) \(clip(arg))"
             case "web_search": return done ? nil : "🔎 " + clip(it["query"].s)
             default: return nil
             }
