@@ -1,6 +1,92 @@
 # SwilChain changelog
 
-## Unreleased
+## 0.3.0
+
+### Upgrading from 0.2.0
+
+`swift package diagnose-api-breaking-changes 0.2.0` reports no breaking changes detected against 0.2.0, so code that built
+against 0.2.0 builds against 0.3.0. (`SwilChainFoundationModels` is new and has no 0.2.0 baseline.) These behavior changes
+can still affect callers:
+
+- **Step limit:** a turn that runs out of steps throws `StepLimitExceeded` instead of `SwilError.runtime`, with the same text.
+  Code that matched `SwilError.runtime` to detect the limit must catch `StepLimitExceeded`. A cancelled turn throws
+  `CancellationError`, even during its last allowed step, and is never retried.
+- **Stricter JSON:** `JSON.parse` follows RFC 8259 and refuses `+1`, `01`, `00`, `1.`, `1.e5`, `.5` and `\u` escapes shorter
+  than four hex digits. `NaN`, `Infinity` and `-Infinity` still read, and records written by `dump()` read back unchanged. An
+  MCP server answers such input with `-32700 parse error`.
+- **SQLite text:** a string containing NUL now round-trips through `SQLiteDatabase`. A value 0.2.0 already wrote was cut at
+  its first NUL when it was stored, and it stays cut: 0.3.0 reads it as stored and cannot restore the lost bytes.
+- **A2A conversations:** a contextId continues a conversation only for the client that started it, and the task store saves
+  that client under `client`. A task store written by 0.2.0 has no `client` and continues its contexts as before. An agent
+  that keys its own history only by `thread` (the contextId) still shares that history with every client that names the same
+  contextId; key it by something the client cannot choose if clients must not see each other's turns.
+- **Tracing:** `ToolAgent` also records `agent` and `llm` spans, so code that reads spans by kind should filter on `tool`.
+- **Gemini CLI backend:** a transcript without a `result` line now fails the run instead of returning its partial text.
+- **State graphs:** a cancelled async `StateGraph.run` or `resume` starts no more steps and throws `CancellationError`.
+- **MCP client:** `tools()` and `remoteTools()` follow every `tools/list` page, and malformed listings fail with new error
+  texts (listed under the MCP client fix below).
+
+**Tested environments.** The release was built with warnings as errors and its full test suite passed on macOS 27.2 with the
+macOS 27.2 SDK. Before a tag is released, CI builds and tests it on macOS 15 and macOS 26 and runs the `FoundationModelsLLM`
+tests on macOS 26. The deployment target is macOS 14, but no build has run on macOS 14. The `FoundationModelsLLM` tests
+replace the model's availability answer; live inference with Apple's on-device model, including cancellation while it runs,
+has not been verified.
+
+### New
+
+- Streaming agent turns: `Agent.stream(_:)` returns `AsyncThrowingStream<AgentEvent, Error>` with `.step`, `.textDelta`,
+  `.toolCall`, `.toolResult` and a final `.done(AgentOutput)`. `ToolAgent` streams each model call through `LLM.stream`,
+  `RouterAgent` forwards the chosen agent's events, and any other agent gets a default stream with one `.done`. Stopping
+  iteration cancels the turn, and `ToolAgent` checks for cancellation before each model call.
+- Guardrails: a `Guardrail` checks a turn's input, each tool call before it runs, each tool answer before the model reads it,
+  and the output, and allows, rewrites or blocks (`GuardrailCheck`, `GuardrailStage`, `GuardrailVerdict`). A blocked input or
+  output throws `GuardrailBlocked` and the turn is not added to the history; a blocked tool call or answer becomes the tool's
+  `FAIL` answer. Guardrails run in order and fail closed: one that throws fails the turn. `FunctionGuardrail` wraps a closure
+  and `RedactingGuardrail` replaces secrets that `Redactor` recognises. Pass them as `ToolAgent(guardrails:)` or list them in
+  an `@AgentBuilder` block (`AgentConfiguration.guardrails`).
+- Parallel tool calls: the tool calls of one model reply run at the same time, up to `ToolAgent.Settings.parallelToolCalls`
+  (default 4) or `Limits(parallelToolCalls:)`, and their answers reach the model in call order. Synchronous tools still run
+  on the agent's queue, which is serial by default, so they keep running one at a time unless the queue is concurrent.
+- Declarative agents: list an agent's parts in an `@AgentBuilder` closure, `try await ToolAgent(name:llm:) { … }`. Core adds
+  `AgentComponent`, `AgentConfiguration` and the components `Instructions`, `ModelSettings`, `Limits`, `Retrieval`, `Recall`,
+  `History` and `Tracing`. Any `Tool`, `[any Tool]` or `ToolRegistry` can be listed directly. `SubAgent` (SwilChainAgents),
+  `MCPServer` (SwilChainMCP) and `RemoteAgent` (SwilChainA2A) add other agents, MCP servers and A2A agents. `if`, `for`,
+  `switch` and `if #available` work in the block, and custom components compose through `body`. Building fails on a component
+  error, duplicate or empty tool names, or a second `Retrieval`, `Recall`, `History` or `Tracing`.
+- `AgentTool` offers any `Agent` as a tool. The sub-agent's thread is the caller's thread plus `/<name>`, and calls nested more
+  than `maxDepth` (4) agents deep answer `FAIL`. `AgentContext.current` (a task-local that `ToolAgent` sets for each turn) tells
+  async tools which agent, thread and depth called them.
+- New product `SwilChainFoundationModels`: `FoundationModelsLLM` runs Apple's on-device model (macOS 26 and later) as an `LLM`,
+  with tools and structured output. It is weak-linked, and with an SDK that has no FoundationModels the module is empty.
+- `MCPClient(_:client:url:headers:)` speaks MCP's Streamable HTTP transport. It accepts JSON and SSE replies, echoes
+  `Mcp-Session-Id`, and starts a new session when the server answers 404.
+- `ToolAgent.Settings` gains `temperature`.
+- Fix: an `A2AServer` listening on port 0 advertised port 0 in its card; the card now names the port it got.
+- Middleware: an `AgentMiddleware` runs `beforeLLM`, `afterLLM`, `beforeTool`, `afterTool` and `onError` around each model call
+  and tool call of a `ToolAgent`. Middleware runs in the order listed and before the guardrails, so a guardrail still has the
+  last word. A hook that throws fails the turn. `Hooks` wraps closures. `RetryPolicy` retries transient model failures
+  (dropped connections, broken streams, HTTP 408, 409, 429 and 5xx) with exponential backoff, and `LoggingMiddleware` logs to
+  the unified log. List middleware in an `@AgentBuilder` block (`AgentConfiguration.middleware`) or pass
+  `ToolAgent(middleware:)`.
+- Tracing: `ToolAgent` now also records each turn (an `agent` span) and each model call (an `llm` span, with model, usage and
+  cost), and its tool spans nest under their turn. Code that reads spans by kind should filter on `tool`. New in
+  SwilChainTrace: `OSLogTracer` writes spans to the unified log and as signpost intervals for Instruments.
+  `OpenTelemetryTracer` exports them over OTLP/HTTP (JSON) with the OpenTelemetry GenAI attributes, in batches, with a bounded
+  queue (`dropped`, `flush()`). `NoopTracer`'s async spans no longer leave the calling task.
+- Typed tools: `TypedTool` decodes its arguments into a `ToolArguments` type and offers the model the schema derived from it.
+  `ArgumentInfo` adds descriptions and bounds, and arguments that do not decode are a `FAIL` answer that names the field.
+  `JSONSchema(for:)` derives the schema of any `Decodable` type. No macro and no dependency.
+- Testing: `MockLLM` replays scripted replies (text, tool calls, failures, closures), records each request and streams text word
+  by word.
+- Errors and cancellation: a turn that runs out of steps throws `StepLimitExceeded` instead of `SwilError.runtime`, with the
+  same text. A cancelled turn throws `CancellationError`, even when its model call then failed, and is never retried.
+- Examples and docs: `Examples/Chat.swift` is a streamed chat with history, a typed tool, retries, logging and signposts. New
+  DocC articles cover middleware, retries and cancellation, typed tools and testing agents, and SwilChainTrace has a landing
+  page.
+- CI: a pull request gets a report of public API changes since the latest release, and a plain semver tag whose build passes
+  publishes a GitHub release from its section of this changelog.
+
+### Fixes and changes
 
 - Examples use plain imports: the six files in `Examples` import only public products, so each can be copied into a
   consumer package as is. Before, they imported `@_spi(Internal)`, which a consumer does not need for these calls.
@@ -87,8 +173,8 @@
   `❌ <message>` instead of `✅ finished`. A successful Gemini turn is unchanged.
   The Claude Code, Codex and Gemini parsers, `CLIStream` and `RetryingBackend` now have their own synthetic-transcript tests
   that need no CLI login. Some of them run a stand-in process.
-- README: the install snippet asks for the released 0.2.0 and runs a tool agent with an offline fixture model. The declarative
-  sample is marked as the unreleased 0.3.0, with `branch: "main"` until it is tagged, and names SwilChainMCP, which it needs.
+- README: the install snippet asks for 0.3.0 and runs a tool agent with an offline fixture model, and the declarative sample
+  names the products it needs, including SwilChainMCP.
 - Agent terminal: a command never runs outside its folder. `AgentTerm.run` answers `FAIL: could not start a terminal`
   when the root folder does not exist, and `Pty` returns nil for a missing `cwd`. Before, the child's failed `chdir` went
   unnoticed and the command ran in the host's own working folder, unsandboxed when the sandbox was off.
@@ -123,61 +209,6 @@
   changed API. The job runs on macOS 26, so `SwilChainFoundationModels` is compared once a release contains it. After each
   push to `main` and weekly, extended checks report line coverage per product, run Thread Sanitizer on the concurrency
   tests and benchmark retrieval and trace draining against the previous revision. `.github/ci.sh` runs each check locally.
-
-## 0.3.0
-
-- Streaming agent turns: `Agent.stream(_:)` returns `AsyncThrowingStream<AgentEvent, Error>` with `.step`, `.textDelta`,
-  `.toolCall`, `.toolResult` and a final `.done(AgentOutput)`. `ToolAgent` streams each model call through `LLM.stream`,
-  `RouterAgent` forwards the chosen agent's events, and any other agent gets a default stream with one `.done`. Stopping
-  iteration cancels the turn, and `ToolAgent` checks for cancellation before each model call.
-- Guardrails: a `Guardrail` checks a turn's input, each tool call before it runs, each tool answer before the model reads it,
-  and the output, and allows, rewrites or blocks (`GuardrailCheck`, `GuardrailStage`, `GuardrailVerdict`). A blocked input or
-  output throws `GuardrailBlocked` and the turn is not added to the history; a blocked tool call or answer becomes the tool's
-  `FAIL` answer. Guardrails run in order and fail closed: one that throws fails the turn. `FunctionGuardrail` wraps a closure
-  and `RedactingGuardrail` replaces secrets that `Redactor` recognises. Pass them as `ToolAgent(guardrails:)` or list them in
-  an `@AgentBuilder` block (`AgentConfiguration.guardrails`).
-- Parallel tool calls: the tool calls of one model reply run at the same time, up to `ToolAgent.Settings.parallelToolCalls`
-  (default 4) or `Limits(parallelToolCalls:)`, and their answers reach the model in call order. Synchronous tools still run
-  on the agent's queue, which is serial by default, so they keep running one at a time unless the queue is concurrent.
-- Declarative agents: list an agent's parts in an `@AgentBuilder` closure, `try await ToolAgent(name:llm:) { … }`. Core adds
-  `AgentComponent`, `AgentConfiguration` and the components `Instructions`, `ModelSettings`, `Limits`, `Retrieval`, `Recall`,
-  `History` and `Tracing`. Any `Tool`, `[any Tool]` or `ToolRegistry` can be listed directly. `SubAgent` (SwilChainAgents),
-  `MCPServer` (SwilChainMCP) and `RemoteAgent` (SwilChainA2A) add other agents, MCP servers and A2A agents. `if`, `for`,
-  `switch` and `if #available` work in the block, and custom components compose through `body`. Building fails on a component
-  error, duplicate or empty tool names, or a second `Retrieval`, `Recall`, `History` or `Tracing`.
-- `AgentTool` offers any `Agent` as a tool. The sub-agent's thread is the caller's thread plus `/<name>`, and calls nested more
-  than `maxDepth` (4) agents deep answer `FAIL`. `AgentContext.current` (a task-local that `ToolAgent` sets for each turn) tells
-  async tools which agent, thread and depth called them.
-- New product `SwilChainFoundationModels`: `FoundationModelsLLM` runs Apple's on-device model (macOS 26 and later) as an `LLM`,
-  with tools and structured output. It is weak-linked, and with an SDK that has no FoundationModels the module is empty.
-- `MCPClient(_:client:url:headers:)` speaks MCP's Streamable HTTP transport. It accepts JSON and SSE replies, echoes
-  `Mcp-Session-Id`, and starts a new session when the server answers 404.
-- `ToolAgent.Settings` gains `temperature`.
-- Fix: an `A2AServer` listening on port 0 advertised port 0 in its card; the card now names the port it got.
-
-- Middleware: an `AgentMiddleware` runs `beforeLLM`, `afterLLM`, `beforeTool`, `afterTool` and `onError` around each model call
-  and tool call of a `ToolAgent`. Middleware runs in the order listed and before the guardrails, so a guardrail still has the
-  last word. A hook that throws fails the turn. `Hooks` wraps closures. `RetryPolicy` retries transient model failures
-  (dropped connections, broken streams, HTTP 408, 409, 429 and 5xx) with exponential backoff, and `LoggingMiddleware` logs to
-  the unified log. List middleware in an `@AgentBuilder` block (`AgentConfiguration.middleware`) or pass
-  `ToolAgent(middleware:)`.
-- Tracing: `ToolAgent` now also records each turn (an `agent` span) and each model call (an `llm` span, with model, usage and
-  cost), and its tool spans nest under their turn. Code that reads spans by kind should filter on `tool`. New in
-  SwilChainTrace: `OSLogTracer` writes spans to the unified log and as signpost intervals for Instruments.
-  `OpenTelemetryTracer` exports them over OTLP/HTTP (JSON) with the OpenTelemetry GenAI attributes, in batches, with a bounded
-  queue (`dropped`, `flush()`). `NoopTracer`'s async spans no longer leave the calling task.
-- Typed tools: `TypedTool` decodes its arguments into a `ToolArguments` type and offers the model the schema derived from it.
-  `ArgumentInfo` adds descriptions and bounds, and arguments that do not decode are a `FAIL` answer that names the field.
-  `JSONSchema(for:)` derives the schema of any `Decodable` type. No macro and no dependency.
-- Testing: `MockLLM` replays scripted replies (text, tool calls, failures, closures), records each request and streams text word
-  by word.
-- Errors and cancellation: a turn that runs out of steps throws `StepLimitExceeded` instead of `SwilError.runtime`, with the
-  same text. A cancelled turn throws `CancellationError`, even when its model call then failed, and is never retried.
-- Examples and docs: `Examples/Chat.swift` is a streamed chat with history, a typed tool, retries, logging and signposts. New
-  DocC articles cover middleware, retries and cancellation, typed tools and testing agents, and SwilChainTrace has a landing
-  page.
-- CI: a pull request gets a report of public API changes since the latest release, and a plain semver tag whose build passes
-  publishes a GitHub release from its section of this changelog.
 
 ## 0.2.0
 

@@ -9,10 +9,10 @@ It is the framework azarga's Studio is built on.
 Swift tools 6.0 or later. MIT licensed ([LICENSE](LICENSE)); see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). SwiftPM names the package after the last part
 of its URL, so products use `package: "swilchain-public"`.
 
-The latest release is **0.2.0**. Name every product you import:
+The latest release is **0.3.0**. Name every product you import:
 
 ```swift
-dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.2.0"))],
+dependencies: [.package(url: "https://github.com/0123azhar/swilchain-public.git", .upToNextMinor(from: "0.3.0"))],
 targets: [
     .executableTarget(name: "MyAgent", dependencies: [
         .product(name: "SwilChainCore", package: "swilchain-public"),
@@ -53,11 +53,12 @@ print(try await agent.respond(AgentInput(text: "What is 2 + 3?", thread: "t-1"))
 
 Swap `FixtureLLM()` for `HTTPLLM` (product SwilChainHTTP) to call a real model.
 
-### In development (0.3.0, not yet released)
+Upgrading from 0.2.0? See [Upgrading from 0.2.0](CHANGELOG.md#upgrading-from-020) in the changelog.
 
-The rest of this section describes `main`. Until 0.3.0 is tagged, depend on
-`.package(url: "https://github.com/0123azhar/swilchain-public.git", branch: "main")` or a local checkout. The sample below
-also needs the products SwilChainHTTP and SwilChainMCP, and it supplies `model`, `url`, `docs`, `index`, `conversations` and `coder`.
+### Declarative agents
+
+The sample below also needs the products SwilChainHTTP and SwilChainMCP, and you supply `model`, `url`, `docs`, `index`,
+`conversations` and `coder`.
 
 Describe an agent by listing its parts; each module contributes its own components:
 
@@ -83,6 +84,8 @@ Middleware hooks into every model and tool call, for retries (`RetryPolicy`), lo
 `TypedTool` takes a `Decodable` argument type and derives the schema the model sees. Each turn, model call and tool call is a span
 for SQLite, the unified log and Instruments (`OSLogTracer`), or any OpenTelemetry backend (`OpenTelemetryTracer`). `MockLLM`
 replays scripted replies in tests.
+
+### Products and examples
 
 | Products | Use |
 | --- | --- |
