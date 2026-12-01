@@ -54,6 +54,7 @@ public struct ClaudeCodeBackend: SyncAgentBackend {
         res.sessionId = sid
         var final: JSON = [:]
         var open: [String: Int] = [:]
+        let recorder = ProviderToolRecorder(spec.capture)
         let t0 = now()
         let (code, why, err) = try host.stream(args, stdin: spec.prompt, cwd: spec.cwd, timeoutS: spec.timeoutS, run: spec.workId) { line in
             guard let m = JSON.parse(line) else { return }
@@ -69,12 +70,14 @@ public struct ClaudeCodeBackend: SyncAgentBackend {
                 for c in m["message"]["content"].arr where c["type"].s == "tool_use" {
                     open[c["id"].s] = res.tools.count
                     res.tools.append(["name": c["name"], "start": .double(now())])
+                    recorder?.started(id: c["id"].s, name: c["name"].s, response: m["message"]["id"].s)
                 }
             case "user":
                 for c in m["message"]["content"].arr where c["type"].s == "tool_result" {
                     guard let i = open.removeValue(forKey: c["tool_use_id"].s) else { continue }
                     res.tools[i]["end"] = .double(now())
                     if c["is_error"].truthy { res.tools[i]["error"] = .string(c["content"].description.cut(200)) }
+                    recorder?.ended(id: c["tool_use_id"].s, failed: c["is_error"].truthy)
                 }
             case "result": final = m
             default: break
@@ -83,8 +86,8 @@ public struct ClaudeCodeBackend: SyncAgentBackend {
         res.durationS = round1(now() - t0)
         if why == "cancelled" { throw SwilError.cancelled }
         let u = final["usage"]
-        res.usage = ["input": .int(u["input_tokens"].int + u["cache_creation_input_tokens"].int), "cached": .int(u["cache_read_input_tokens"].int),
-                     "output": .int(u["output_tokens"].int)]
+        res.setUsage(input: RunResult.sum(u["input_tokens"].optInt, u["cache_creation_input_tokens"].optInt),
+                     cached: u["cache_read_input_tokens"].optInt, output: u["output_tokens"].optInt)
         res.costUsd = final["total_cost_usd"].optDbl
         res.text = final["result"].isNull ? "" : final["result"].description
         res.sessionId = final["session_id"].str ?? sid

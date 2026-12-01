@@ -70,6 +70,7 @@ public struct CodexBackend: SyncAgentBackend {
         let t0 = now()
         var errs: [String] = []
         var open: [String: Int] = [:]
+        let recorder = ProviderToolRecorder(spec.capture)
         let prompt = (spec.system.isEmpty ? "" : spec.system + "\n\n") + spec.prompt
         let (code, why, err) = try host.stream(args, stdin: prompt, cwd: spec.cwd, timeoutS: spec.timeoutS, run: spec.workId) { line in
             guard let m = JSON.parse(line) else { return }
@@ -89,12 +90,14 @@ public struct CodexBackend: SyncAgentBackend {
                     open[it["id"].s] = res.tools.count
                     let n = t == "mcp_tool_call" ? "mcp__\(it["server"].s)__\(it["tool"].s)" : t == "command_execution" ? "shell: \(it["command"].s.cut(60))" : t
                     res.tools.append(["name": .string(n), "start": .double(now())])
+                    recorder?.started(id: it["id"].s, name: t == "mcp_tool_call" ? n : t)
                 }
             case "item.completed":
                 let it = m["item"]
                 if it["type"].s == "agent_message" { res.text = it["text"].s }
                 if let i = open.removeValue(forKey: it["id"].s) {
                     res.tools[i]["end"] = .double(now())
+                    recorder?.ended(id: it["id"].s, failed: it["status"].s == "failed" || (it["exit_code"].optInt ?? 0) != 0 || it["error"].truthy)
                     if it["status"].s == "failed" || (it["exit_code"].optInt ?? 0) != 0 || it["error"].truthy {
                         // an MCP tool that answered with an error (a FAIL line) carries it in result.content, not in error
                         let said = it["result"]["content"].arr.compactMap { $0["text"].str }.joined(separator: " ").trimmed
