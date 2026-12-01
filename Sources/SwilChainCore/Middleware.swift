@@ -47,6 +47,9 @@ public protocol AgentMiddleware: Sendable {
     func afterTool(_ call: ToolCall, result: String, context: AgentContext) async throws -> String
     /// Decides what happens after model call `attempt` (from 1) throws `error`.
     func onError(_ error: any Error, attempt: Int, context: AgentContext) async -> ErrorRecovery
+    /// Decides whether a tool request whose attempt threw ``RetryableToolError`` runs again. The first middleware that does not
+    /// answer ``ToolRetryDecision/pass`` decides; see ``ToolRetryPolicy``.
+    func onToolFailure(_ failure: ToolFailure, context: AgentContext) async -> ToolRetryDecision
 }
 
 extension AgentMiddleware {
@@ -60,6 +63,8 @@ extension AgentMiddleware {
     public func afterTool(_ call: ToolCall, result: String, context: AgentContext) async throws -> String { result }
     /// Fails the turn.
     public func onError(_ error: any Error, attempt: Int, context: AgentContext) async -> ErrorRecovery { .fail }
+    /// No opinion.
+    public func onToolFailure(_ failure: ToolFailure, context: AgentContext) async -> ToolRetryDecision { .pass }
 }
 
 /// Middleware made of closures. A hook left nil changes nothing.

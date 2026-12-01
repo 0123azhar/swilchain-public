@@ -158,26 +158,67 @@ public struct RedactingGuardrail: Guardrail {
 
     /// For a tool call: nil to run the tool, else the answer the model gets instead (`FAIL: …` when a guardrail blocks).
     public static func toolCall(_ guardrails: [any Guardrail], _ call: ToolCall, context: AgentContext) async throws -> String? {
-        for g in guardrails {
-            switch try await g.check(.toolCall(call), context: context) {
-            case .allow: continue
-            case .rewrite(let r): return r
-            case .block(let why): return ToolDispatch.fmt(false, "guardrail \(g.name) blocked \(call.name): \(why)")
-            }
-        }
-        return nil
+        try await toolCallDecision(guardrails, call, context: context).answer
     }
 
     /// A tool's answer after every guardrail; `FAIL: …` when one blocks it.
     public static func toolResult(_ guardrails: [any Guardrail], _ call: ToolCall, _ result: String, context: AgentContext) async throws -> String {
-        var s = result
+        try await toolResultDecision(guardrails, call, result, context: context).text
+    }
+
+    /// What the guardrails decided at one stage of a tool request, and which one decided.
+    public struct Decision: Sendable {
+        /// `allow`, `block`, `substitute` (a rewrite) or `threw`.
+        public var verdict: String
+        /// The deciding guardrail's name; nil when every guardrail allowed.
+        public var guardrail: String?
+        /// For a call: the answer the model gets instead of running the tool. For a result: the text the model reads.
+        public var answer: String?
+        /// The result text after every guardrail (the result stage only).
+        public var text: String { answer ?? "" }
+    }
+
+    /// One guardrail's verdict; `onThrow` hears its name if it throws.
+    static func checking(_ g: any Guardrail, _ check: GuardrailCheck, context: AgentContext,
+                         onThrow: (@Sendable (String) -> Void)?) async throws -> GuardrailVerdict {
+        do { return try await g.check(check, context: context) } catch {
+            onThrow?(g.name)
+            throw error
+        }
+    }
+
+    /// The tool-call stage: ``Decision/answer`` is nil to run the tool. `onThrow` hears the name of a guardrail that throws,
+    /// before its error propagates unchanged.
+    public static func toolCallDecision(_ guardrails: [any Guardrail], _ call: ToolCall, context: AgentContext,
+                                        onThrow: (@Sendable (String) -> Void)? = nil) async throws -> Decision {
         for g in guardrails {
-            switch try await g.check(.toolResult(call, s), context: context) {
+            switch try await checking(g, .toolCall(call), context: context, onThrow: onThrow) {
             case .allow: continue
-            case .rewrite(let r): s = r
-            case .block(let why): return ToolDispatch.fmt(false, "guardrail \(g.name) withheld the answer of \(call.name): \(why)")
+            case .rewrite(let r): return Decision(verdict: "substitute", guardrail: g.name, answer: r)
+            case .block(let why):
+                return Decision(verdict: "block", guardrail: g.name, answer: ToolDispatch.fmt(false, "guardrail \(g.name) blocked \(call.name): \(why)"))
             }
         }
-        return s
+        return Decision(verdict: "allow", guardrail: nil, answer: nil)
+    }
+
+    /// The tool-result stage: ``Decision/text`` is what the model reads. The deciding guardrail is the first that rewrote or blocked.
+    public static func toolResultDecision(_ guardrails: [any Guardrail], _ call: ToolCall, _ result: String, context: AgentContext,
+                                          onThrow: (@Sendable (String) -> Void)? = nil) async throws -> Decision {
+        var s = result, decided: Decision?
+        for g in guardrails {
+            switch try await checking(g, .toolResult(call, s), context: context, onThrow: onThrow) {
+            case .allow: continue
+            case .rewrite(let r):
+                s = r
+                if decided == nil { decided = Decision(verdict: "substitute", guardrail: g.name, answer: nil) }
+            case .block(let why):
+                let text = ToolDispatch.fmt(false, "guardrail \(g.name) withheld the answer of \(call.name): \(why)")
+                return Decision(verdict: "block", guardrail: g.name, answer: text)
+            }
+        }
+        var d = decided ?? Decision(verdict: "allow", guardrail: nil, answer: nil)
+        d.answer = s
+        return d
     }
 }

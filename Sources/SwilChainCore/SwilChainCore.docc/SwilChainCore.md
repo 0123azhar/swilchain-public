@@ -4,7 +4,7 @@ Build Swift agents from interchangeable model, tool, retrieval, memory and traci
 
 ## Overview
 
-Start with <doc:BuildingAnAgent> to choose a library and make a model call, then <doc:DeclarativeAgents> to compose an agent from components. <doc:Middleware> hooks into every model and tool call, <doc:TypedTools> derives a tool's schema from a Swift type, and <doc:TestingAgents> runs agents against a scripted model. Core defines the values that cross component boundaries. For example, an ``LLM`` receives a ``CompletionRequest`` containing messages and tool descriptions. It returns a ``Completion`` containing text, tool calls or both. The agent decides how to act on those calls.
+Start with <doc:BuildingAnAgent> to choose a library and make a model call, then <doc:DeclarativeAgents> to compose an agent from components. <doc:Middleware> hooks into every model and tool call, <doc:TypedTools> derives a tool's schema from a Swift type, and <doc:TestingAgents> runs agents against a scripted model, and <doc:Diagnostics> captures a run to explain its events and costs. Core defines the values that cross component boundaries. For example, an ``LLM`` receives a ``CompletionRequest`` containing messages and tool descriptions. It returns a ``Completion`` containing text, tool calls or both. The agent decides how to act on those calls.
 
 ## Topics
 
@@ -15,6 +15,7 @@ Start with <doc:BuildingAnAgent> to choose a library and make a model call, then
 - <doc:Middleware>
 - <doc:TypedTools>
 - <doc:TestingAgents>
+- <doc:Diagnostics>
 
 ### Declarative agents
 
@@ -48,6 +49,10 @@ Start with <doc:BuildingAnAgent> to choose a library and make a model call, then
 - ``RetryPolicy``
 - ``LoggingMiddleware``
 - ``ErrorRecovery``
+- ``ToolRetryPolicy``
+- ``ToolRetryDecision``
+- ``ToolFailure``
+- ``RetryableToolError``
 
 ### Chat and model output
 
@@ -61,6 +66,12 @@ Start with <doc:BuildingAnAgent> to choose a library and make a model call, then
 ### Testing
 
 - ``MockLLM``
+
+### Diagnostics
+
+- <doc:Diagnostics>
+- ``CaptureSession``
+- ``CaptureArtifact``
 
 ### Tools
 
