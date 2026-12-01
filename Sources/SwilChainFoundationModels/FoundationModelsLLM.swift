@@ -76,9 +76,19 @@ public struct FoundationModelsLLM: LLM {
             }
         } catch let e as LanguageModelSession.ToolCallError where e.underlyingError is ToolStandIn.Stop {
             return Completion(message: Message(role: .assistant, content: [], toolCalls: calls.withLock { $0 }), stopReason: .toolUse,
-                              usage: Usage(), model: id)
+                              usage: Self.unreported, model: id)
         }
-        return Completion(message: Message(role: .assistant, content: [.text(text)]), stopReason: .endTurn, usage: Usage(), model: id)
+        return Completion(message: Message(role: .assistant, content: [.text(text)]), stopReason: .endTurn, usage: Self.unreported, model: id)
+    }
+}
+
+@available(macOS 26.0, *)
+extension FoundationModelsLLM {
+    /// The on-device model reports no token counts: every count is unavailable, not zero.
+    static var unreported: Usage {
+        var u = Usage()
+        u.reported = []
+        return u
     }
 }
 

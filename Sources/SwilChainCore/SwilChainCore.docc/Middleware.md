@@ -46,6 +46,12 @@ and HTTP 408, 409, 429 and 5xx. It waits `initialDelay` before the first retry a
 span, so a trace shows the failed ones. A streamed call that is retried streams again from the start, after `.step` reports
 the same step again, so a display can drop the text that the failed attempt sent.
 
+A tool request is retried only when its tool throws ``RetryableToolError`` and a middleware's
+``AgentMiddleware/onToolFailure(_:context:)`` grants it. ``ToolRetryPolicy`` does so for the tools it lists, up to `maxAttempts`
+attempts per request (the first included), and by default only for tools that declare ``ToolHints/readOnly``. `beforeTool`,
+the guardrails and `afterTool` run once per request, and each attempt is its own `tool` span. Without a grant, or once the
+budget is used up, the model reads `FAIL: <message>` as before. See <doc:Diagnostics> to see each decision.
+
 ### Errors
 
 Errors are typed values that you can match:
@@ -78,3 +84,4 @@ reported before the model is called, so a turn cancelled at a step may never cal
 - ``RetryPolicy``
 - ``LoggingMiddleware``
 - ``ErrorRecovery``
+- ``ToolRetryPolicy``

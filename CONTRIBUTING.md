@@ -1,6 +1,8 @@
 # Contributing to SwilChain
 
-Thank you for helping. The working rules for people and coding agents are in [AGENTS.md](AGENTS.md). Read them before larger changes.
+Before changing code, identify the founding principle that needs work and how a caller can verify the outcome.
+Once every principle is demonstrated and the required checks pass with zero known blockers, all contributors and
+coding agents stop making code changes. See [when development stops](AGENTS.md#when-development-stops).
 
 ## What you need
 
@@ -9,7 +11,7 @@ Thank you for helping. The working rules for people and coding agents are in [AG
 
 The framework has no third-party dependencies, and its tests make no network or model calls.
 
-## Check a change
+## Verify a checkout
 
 ```sh
 swift build --build-tests -Xswiftc -warnings-as-errors
@@ -19,16 +21,17 @@ swift test                     # includes the Examples target
 CI runs the same checks through `.github/ci.sh`, which you can run too: `.github/ci.sh smoke` builds a client that uses
 plain imports only, and `.github/ci.sh` without arguments lists the others.
 
+## Reporting a failure
+
+Include the package tag or revision, the public entry point you used, the expected outcome and what you observed.
+Existing tests and consumer examples can supply evidence.
+
 ## Making a change
 
-- Keep a pull request to one change, and add or update a test that fails without it.
-- Add your change under "Unreleased" in [CHANGELOG.md](CHANGELOG.md).
-- Public API needs doc comments, because it appears in DocC. Internals that first-party clients need are `@_spi(Internal) public`.
-- Keep stored keys, DDL, wire formats and error texts stable within a minor version. Studio's contract tests check them against each release.
-- Framework targets never read client configuration or import a client module. `FrameworkRulesTests` enforces this.
-- Never commit secrets.
-
-Fork the repository, push a branch and open a pull request against `main`. Include the output lines of the commands above. The maintainer develops in a private upstream and may land your change through it. Your authorship is kept, either as the commit author or as a `Co-authored-by` line.
+Keep the patch scoped to the demonstrated gap. Add or update a test that fails without the fix, run the applicable
+checks and record the change under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). Open a pull request against `main`
+with the principle, the observed failure and the passing result. The maintainer may land the change through the private
+upstream and retains your authorship.
 
 By contributing, you agree that your contribution is licensed under the MIT License that covers this repository.
 

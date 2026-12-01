@@ -26,8 +26,27 @@ public actor BackendAgent: Agent {
     }
 
     public func respond(_ input: AgentInput) async throws -> AgentOutput {
+        // A backend run is opaque to capture: its turn, the boundary and the backend's own attempt records, nothing inside.
+        // The run's reported usage is the turn's cost, recorded once on its end (a failed run spent tokens too).
+        let cap = TurnCapture.begin(agent: name, thread: input.thread, depth: (AgentContext.current.get()?.depth ?? 0) + 1)
+        var usage: CaptureUsage?
+        do {
+            let out = try await turn(input, cap, &usage)
+            cap?.end(nil, usage: usage)
+            return out
+        } catch {
+            cap?.end(error, usage: usage)
+            throw error
+        }
+    }
+
+    private func turn(_ input: AgentInput, _ cap: TurnCapture?, _ usage: inout CaptureUsage?) async throws -> AgentOutput {
         var spec = base
         spec.prompt = input.text
+        if let cap {
+            let boundary = cap.record(.opaqueBoundary, [CaptureLink(.partOf, cap.turn)]) { $0.reason = CaptureCode(rawValue: "backend"); $0.name = cap.name(backend.name, "backend") }
+            spec.capture = cap.session.scope.child(boundary, turn: cap.turn)
+        }
         let asked = now(), engine = backend.name
         if !input.fresh, let m = memory { spec.resumeId = try await m.resumeId(input.thread, backend: engine, now: asked) }
         let backend = self.backend, tracer = self.tracer, name = self.name, run = spec
@@ -38,6 +57,7 @@ public actor BackendAgent: Agent {
         } else {
             r = try await tracer.with("agent", name, attrs) { try await backend.run(run, onSession: nil) }
         }
+        if cap != nil { usage = CaptureUsage(r) }
         guard r.ok else { throw SwilError.runtime(r.error.isEmpty ? "\(engine) run failed" : r.error) }
         if let m = memory {
             try await m.append(input.thread, [ChatTurn(role: "user", text: input.text, at: asked), ChatTurn(role: "assistant", text: r.text, at: now())])

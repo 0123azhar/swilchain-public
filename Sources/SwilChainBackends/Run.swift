@@ -2,6 +2,7 @@
 // `SyncAgentBackend`. Field meanings in generic terms: `workId` is the run id, `project` the scope, `node` the step, `tier` the cost
 // tier and `mcpRole` the tool server the CLI is given. Unknown or missing output is a failed run, never a success.
 import Foundation
+import os
 @_spi(Internal) import SwilChainCore
 
 /// Instructions, working directory and execution policy for one backend invocation.
@@ -40,6 +41,9 @@ public struct RunSpec: Sendable {
     public var name = ""
     /// Whether the provider should persist session state.
     public var persist = true
+    /// The capture that records this run's attempts and the provider's tool calls; nil records nothing. Not part of any stored
+    /// or replayed form of the run.
+    public var capture: CaptureScope? = nil
 
     /// Creates a run with the standard cost tier and default execution limits.
     public init(prompt: String, cwd: String) {
@@ -64,6 +68,9 @@ public struct RunResult: Sendable {
     public var sessionId: String?
     /// Provider usage counters, including earlier attempts when recorded.
     public var usage: JSON = [:]
+    /// Keys of ``usage`` (`input`, `cached`, `output`) the provider did not report, so a capture shows them as unavailable.
+    /// ``usage`` keeps its stored shape (an unreported count reads 0); this is never stored or replayed.
+    @_spi(Internal) public var usageUnreported: Set<String> = []
     /// Errors from earlier attempts repeated by the retry wrapper.
     public var retries: [String] = []
     /// Tool calls observed in the stream, with name, start time, end time and error.
@@ -102,4 +109,83 @@ public protocol AgentBackend: Sendable {
 public protocol SyncAgentBackend: AgentBackend {
     /// Runs on the caller's thread and reports a session identifier as it becomes available.
     func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) throws -> RunResult
+}
+
+extension RunResult {
+    /// Sets usage counters in their stored shape (every key, 0 when not reported) and records which ones the provider did not
+    /// supply in ``usageUnreported``, so a capture reads them as unavailable.
+    mutating func setUsage(input: Int?, cached: Int?, output: Int?) {
+        usage = ["input": .int(input ?? 0), "cached": .int(cached ?? 0), "output": .int(output ?? 0)]
+        usageUnreported = Set([("input", input), ("cached", cached), ("output", output)].filter { $0.1 == nil }.map(\.0))
+    }
+
+    /// The sum of the counts present, nil when none is.
+    static func sum(_ counts: Int?...) -> Int? {
+        let present = counts.compactMap { $0 }
+        return present.isEmpty ? nil : present.reduce(0, +)
+    }
+}
+
+extension CaptureUsage {
+    /// A backend run's usage: a count the run did not report stays unavailable, and a reported zero stays zero.
+    @_spi(Internal) public init(_ r: RunResult) {
+        func count(_ k: String) -> Int? { r.usageUnreported.contains(k) ? nil : r.usage[k].optInt }
+        self.init(inputTokens: count("input"), cachedTokens: count("cached"), outputTokens: count("output"), costUsd: r.costUsd)
+    }
+}
+
+/// Records the tools a provider reports in its stream, paired by the provider's tool id. When the stream names the response
+/// that requested a tool (Claude Code's assistant message id), the tool is `issuedBy` that response; otherwise the issuer is
+/// recorded as unknown. Ids are kept for the run only.
+@_spi(Internal) public final class ProviderToolRecorder: Sendable {
+    let scope: CaptureScope
+    struct State {
+        var open: [String: CaptureEventID] = [:]
+        var responses: [String: (event: CaptureEventID, calls: Int)] = [:]
+    }
+    let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// Nil unless `scope` is an active capture.
+    public init?(_ scope: CaptureScope?) {
+        guard let scope, scope.session.isActive else { return nil }
+        self.scope = scope
+    }
+
+    /// The provider started tool `name` with id `id`, requested by the response with id `response` when the stream says so.
+    public func started(id: String, name: String, response: String? = nil) {
+        let s = scope.session
+        var issuer = CaptureLink(.issuedBy, nil)
+        if let response, !response.isEmpty {
+            let known = state.withLock { st -> (CaptureEventID, Int)? in
+                guard let r = st.responses[response] else { return nil }
+                st.responses[response]?.calls += 1
+                return (r.event, r.calls)
+            }
+            if let (event, position) = known { issuer = CaptureLink(.issuedBy, event, position: position) } else {
+                let e = s.record(.providerResponded, turn: scope.turn, links: scope.parent.map { [CaptureLink(.partOf, $0)] } ?? []) {
+                    $0.providerId = s.providerId(response)
+                }
+                state.withLock { $0.responses[response] = (e, 1) }
+                issuer = CaptureLink(.issuedBy, e, position: 0)
+            }
+        }
+        let links = [issuer] + (scope.parent.map { [CaptureLink(.partOf, $0)] } ?? [])
+        let e = s.record(.providerToolStarted, turn: scope.turn, links: links) {
+            $0.name = s.name(name, "tool")
+            $0.providerId = s.providerId(id)
+            $0.position = issuer.position
+        }
+        if !id.isEmpty { state.withLock { $0.open[id] = e } }
+    }
+
+    /// The tool with id `id` ended; an id never started is ignored.
+    public func ended(id: String, failed: Bool) {
+        guard let start = state.withLock({ $0.open.removeValue(forKey: id) }) else { return }
+        let s = scope.session
+        s.record(.providerToolEnded, turn: scope.turn, links: [CaptureLink(.endOf, start)]) {
+            $0.outcome = failed ? .failed : .ok
+            $0.providerId = s.providerId(id)
+            $0.durationNs = s.since(start)
+        }
+    }
 }

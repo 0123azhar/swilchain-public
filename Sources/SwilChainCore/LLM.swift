@@ -124,17 +124,51 @@ public struct CompletionRequest: Sendable {
 }
 
 /// Token counts and optional cost for a model completion.
+///
+/// `cached` is part of `input`, not added to it. ``reported`` says which counts the provider actually reported: a count it
+/// left out reads 0 here but means "unavailable", not "zero tokens".
 public struct Usage: Sendable {
     /// Input, cached input and generated output token counts.
     public var input = 0, cached = 0, output = 0
     /// Cost in US dollars when pricing or provider billing is available.
     public var costUsd: Double?
+    /// The counts the provider reported. Defaults to ``Fields/all``, so existing callers keep their meaning.
+    public var reported: Fields = .all
+    /// Where ``costUsd`` came from, when known.
+    public var costSource: CostSource?
+
     /// Records token usage and any known cost.
     public init(input: Int = 0, cached: Int = 0, output: Int = 0, costUsd: Double? = nil) {
         self.input = input
         self.cached = cached
         self.output = output
         self.costUsd = costUsd
+    }
+
+    /// A set of token counts.
+    public struct Fields: OptionSet, Sendable, Hashable {
+        public let rawValue: Int
+        /// Creates a set from its raw bits.
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        /// Input tokens, cached ones included.
+        public static let input = Fields(rawValue: 1)
+        /// Cached input tokens.
+        public static let cached = Fields(rawValue: 2)
+        /// Generated output tokens.
+        public static let output = Fields(rawValue: 4)
+        /// Every count.
+        public static let all: Fields = [.input, .cached, .output]
+    }
+
+    /// Where a cost figure came from.
+    public struct CostSource: RawRepresentable, Sendable, Hashable, Codable {
+        public let rawValue: String
+        /// Creates a source from its stable code.
+        public init(rawValue: String) { self.rawValue = rawValue }
+        /// The provider billed or reported this amount.
+        public static let provider = CostSource(rawValue: "provider")
+        /// Computed locally from token counts and a price table.
+        public static let estimate = CostSource(rawValue: "estimate")
     }
 }
 

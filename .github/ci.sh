@@ -11,7 +11,7 @@
 #   api [base]                          compare the public API with <base> (default the latest release tag)
 #   repeat <runs> <seconds> <filter>    rerun the filtered tests until one fails, at most <runs> times or <seconds>
 #   coverage                            line coverage per product of Sources/SwilChain*, and its least-tested files
-#   smoke                               build and run Tests/Consumer's Smoke, a client that uses plain imports only
+#   smoke                               build and run Tests/Consumer's Smoke and its tests, a client that uses plain imports only
 #   bench <base> [rounds]               Tests/Consumer's Bench against <base> and this checkout, alternately, on one machine
 set -uo pipefail
 
@@ -275,7 +275,13 @@ check_smoke() {
         echo "FAIL: the public consumer did not build with plain imports"
         sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^/.*error: ' | head -10 | while read -r e; do echo "  $(rel "$e" | cut -c1-200)"; done
         full_log "$log"; return 1; }
-    "$scratch/debug/Smoke"
+    "$scratch/debug/Smoke" || return 1
+    log="$LOGS/consumer-tests.log"
+    SWILCHAIN_PATH=$ROOT swift test --package-path "$ROOT/Tests/Consumer" --manifest-cache none --scratch-path "$scratch" > "$log" 2>&1 || {
+        echo "FAIL: the public consumer's tests"
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'error:' | head -10 | while read -r e; do echo "  $(rel "$e" | cut -c1-200)"; done
+        full_log "$log"; return 1; }
+    echo "OK: consumer tests ($(grep -Eo 'Executed [0-9]+ tests?' "$log" | tail -1 | grep -Eo '[0-9]+') passed)"
 }
 
 check_bench() {

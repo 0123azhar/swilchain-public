@@ -115,6 +115,8 @@ final class HTTPLLMTests: XCTestCase {
         XCTAssertEqual(usage.map(\.cached), [5, 5])
         XCTAssertEqual(usage.map(\.output), [0, 4])
         XCTAssertEqual(usage.map(\.costUsd), [31e-6, 47e-6])
+        XCTAssertEqual(usage.map(\.reported), [[.input, .cached], .all])        // output arrives with the last frame
+        XCTAssertEqual(usage.map(\.costSource), [.estimate, .estimate])
         XCTAssertEqual(finals.count, 2)
         for c in finals {
             guard case .text(let value)? = c.message.content.first else { return XCTFail("Expected text") }
@@ -146,6 +148,7 @@ final class HTTPLLMTests: XCTestCase {
         }
         XCTAssertEqual(text, #"{"city":"東京"}"#)
         XCTAssertEqual(usage.map(\.costUsd), [38e-6])
+        XCTAssertEqual(usage.map(\.reported), [.all])
         XCTAssertEqual(finals.count, 2)
         for c in finals {
             guard case .json(let json)? = c.message.content.first else { return XCTFail("Expected structured output") }

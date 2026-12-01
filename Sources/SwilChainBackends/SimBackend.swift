@@ -70,7 +70,11 @@ public struct SimBackend: SyncAgentBackend {
         }
         try host.observer.simulatedReading(pool, usedPct: me["used_pct"].optDbl ?? 5, resetsAt: now() + 3600, note: "simulated")
         res.ok = true
+        // The scripted tool call, paired by its id like a provider's; a script names no response, so its issuer stays unknown.
+        let recorder = ProviderToolRecorder(spec.capture), call = "\(sid)-tool"
+        recorder?.started(id: call, name: "sim_tool")
         res.tools = [["name": "sim_tool", "start": .double(now()), "end": .double(now())]]
+        recorder?.ended(id: call, failed: false)
         res.text = "simulated"
         res.usage = ["input": 100, "output": 50, "cached": 0]
         res.costUsd = 0

@@ -1,5 +1,75 @@
 # SwilChain changelog
 
+## Unreleased
+
+### Added
+
+- Run capture (SwilChainCore): `CaptureSession` records agent turns started in `run(_:)`, or in a stream created in `bind(_:)`,
+  as typed events with typed causal links. It covers turns, model attempts and responses, logical tool requests, entries into
+  the tool body, retry decisions, guardrail blocks, middleware transformations, results and their consumption by the next model
+  call. `snapshot()` is consistent while the capture runs, and `finalize()` freezes it once. A `CaptureArtifact` is versioned
+  JSON (`formatVersion` 1, explicit units) with `jsonData()`, `jsonl()` and `decode`. It answers `why(_:)` (immediate causes, the
+  primary chain to a root, an unknown link or an evicted event, and the full ancestry), `successors(of:)`, `cost(_:)`, `totals`,
+  `evidence(turn:)` and `findings`. Selectors throw `CaptureQueryError.ambiguous` instead of guessing. Nested agent turns join
+  their parent's capture (`calledBy` the tool execution). Overlapping captures stay separate, even on one agent and thread.
+- Safe by default: agent, tool, model and guardrail names are capture-local aliases unless listed in
+  `CapturePrivacy.safeNames`, and threads always are. Provider call ids are aliases unless `verbatimProviderIds`. Prompts,
+  deltas, arguments, results, paths, raw errors and guardrail reasons are never kept. `CaptureLimits` bounds events, links and
+  strings. Dropped and late evidence is counted and reported as `CAPTURE_INCOMPLETE`.
+- Findings with stable codes: `TOOL_FAILED`, `TOOL_RETRY_EXHAUSTED`, `TOOL_BLOCKED`, `TOOL_RESULT_WITHHELD`,
+  `PROVIDER_LINK_UNKNOWN`, `PROVIDER_ID_REUSED`, `OPAQUE_BOUNDARY` and `CAPTURE_INCOMPLETE` (`CaptureFinding.catalogue`).
+- Tool retry, independent of capture: a tool throws `RetryableToolError`, and `ToolRetryPolicy(tools:maxAttempts:delay:requireReadOnly:)`
+  grants a retry of the same request for the tools it lists. `maxAttempts` counts the first attempt, and by default a tool must
+  declare `readOnly`. New `AgentMiddleware.onToolFailure(_:context:)` hook, defaulting to `.pass`. `beforeTool`, the guardrails
+  and `afterTool` run once per request, and each attempt has its own `tool` span. Without a grant, the model reads the same
+  `FAIL: <message>` as before.
+- `Usage.reported` (which counts the provider reported; default `.all`) and `Usage.costSource` (`provider` or `estimate`).
+  The HTTP adapters set both. `FoundationModelsLLM` reports no counts (`reported = []`), so captured usage shows them as
+  unavailable rather than zero.
+- Backend path: `RunSpec.capture` (not stored or replayed) lets `RetryingBackend` record each whole-run attempt, its usage and
+  the decision to repeat it (`backend.retry`, distinct from model and tool retries). The Claude Code, Codex and Gemini adapters
+  record the provider's tool calls, paired by the provider's tool id. Claude Code's tools are `issuedBy` a `provider.responded`
+  event for the assistant message that requested them; Codex and Gemini name no response, so their issuer stays unknown.
+  `BackendAgent` records its turn, an opaque boundary and the run's reported usage once, on the turn's end, so a turn's cost
+  includes it. A backend run's records belong to the enclosing turn (`CaptureScope.turn`). A finished standalone backend run
+  counts as evidence like a turn.
+- Expectations over a saved capture (SwilChainCore): `CaptureExpectations(artifact, scenario:turn:)` selects a request by
+  structure (`toolRequest(step:position:)`) and checks `executions(of:_:)`, `retryBudget(of:maxAttempts:)` (the first attempt
+  counts), `blocked(_:)`, `result(of:_:)`, `noFinding(_:)` and `finding(_:)`. A failure throws `CaptureExpectationFailed` with the
+  constraint, observed count, event ids and causal path. Absences and upper bounds over dropped, late, open or unended evidence
+  fail as `insufficientEvidence`; another scenario, an empty capture or a request from another turn fail as `notApplicable`.
+- Every model attempt records `consumes` for each tool result of the turn it delivers (the next step, its retries and later
+  steps), so `consumers(of:)` matches the requests actually sent. Default `CaptureLimits.maxLinks` is 128.
+- Per-request provenance: when `afterLLM` changes one call of a response, only that request is `issuedBy` the transformation.
+  Each middleware that changes a completion records its own `completion.transformed`, which `transforms` the previous version,
+  and a changed call names the middleware that changed it.
+- Evidence checks detect a saved artifact that links to an event it does not hold: `evidence(turn:)` reports the gap `missing`,
+  the event gets a `CAPTURE_INCOMPLETE` finding, and absences over it fail as `insufficientEvidence`. `blocked(_:)` and
+  `toolRequest(step:position:)` over incomplete evidence also fail as `insufficientEvidence` rather than `violated` or
+  `notApplicable`.
+- `CaptureExpectations` over a standalone backend run includes only the findings linked to that run.
+- Claude Code's adapter marks a usage count the provider did not report, so captured usage shows it as unavailable rather
+  than zero. `RunResult.usage` keeps its stored shape (every key, 0 when unreported), so stored steps and Studio's
+  `backend.claude` contract fixture are unchanged.
+- `CapturePrivacy.safeReasons`: a caller-defined `ToolRetryDecision.Reason` is exported as `custom` unless listed
+  (`ToolRetryDecision.Reason.builtIn` are always exported).
+- Capture bookkeeping stays bounded past `maxEvents`: per-turn drop counts are kept only for retained turns, and a dropped event
+  creates no alias. `CaptureArtifact.Dropped.noTurn` counts dropped events outside any turn.
+- `CaptureArtifact.jsonl()` writes `eventLines` in its header, and `decode(jsonl:)` throws `DecodingError.truncated` for a file
+  with a different number of event lines.
+- The plain-import consumer package (`Tests/Consumer`) has an XCTest target that runs the documented diagnostics example;
+  `.github/ci.sh smoke` runs it. The example asserts the execution count before it reads the second attempt, so a regression
+  fails with the expectation instead of crashing.
+
+### Changed
+
+- Defined when development stops. Contributors and coding agents stop changing code once every founding principle
+  has supporting evidence, the required checks pass and zero known blockers remain for the documented scope.
+- `SimBackend` records its scripted tool call in `RunSpec.capture` like a provider's: started and ended paired by the call's
+  id inside the attempt that ran it, with the issuing response unknown (`PROVIDER_LINK_UNKNOWN`). `RunResult.tools` is unchanged.
+- `ToolAgent` checks a call's tool and arguments before it records an entry into the tool body. The model-facing texts
+  (`FAIL: unknown tool …`, `FAIL: missing argument '…'`, `FAIL: <error>`), the spans and the hook order are unchanged.
+
 ## 0.3.2
 
 ### Added

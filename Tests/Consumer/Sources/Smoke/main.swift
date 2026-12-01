@@ -40,6 +40,33 @@ let add = FunctionTool(name: "add", desc: "Adds two integers.",
 let answer = try await ToolAgent(name: "calculator", llm: FixtureLLM(), tools: [add]).respond(AgentInput(text: "What is 2 + 3?", thread: "t-1")).text
 expect(answer == "2 + 3 = 5", "tool agent answered \(answer.debugDescription)")
 
+// Capture the same turn, explain its tool execution offline, and retry a busy read-only tool once.
+struct BusyOnce: Tool {
+    let name = "busy", description = "Busy on the first call.", params: [ToolParam] = []
+    var inputSchema: JSONSchema { .object(params) }
+    var hints: ToolHints { ToolHints(readOnly: true) }
+    let calls = Counter()
+    final class Counter: @unchecked Sendable {     // unchecked: touched by one tool call at a time in this smoke test
+        var n = 0
+    }
+    func call(_ args: JSON) async throws -> String {
+        calls.n += 1
+        if calls.n == 1 { throw RetryableToolError("busy") }
+        return "OK: done"
+    }
+}
+let capture = CaptureSession(scenario: "smoke", privacy: CapturePrivacy(safeNames: ["calculator", "add"]))
+_ = try await capture.run { try await ToolAgent(name: "calculator", llm: FixtureLLM(), tools: [add]).respond(AgentInput(text: "2 + 3?", thread: "t-1")) }
+let saved = try CaptureArtifact.decode(capture.finalize().jsonData())
+let execution = try saved.single(.toolStarted)
+expect(saved.why(execution.id).chain.map(\.kind) == [.toolRequested, .modelResponded, .modelRequested, .turnStarted],
+       "capture why gave \(saved.why(execution.id))")
+expect(saved.totals.toolExecutions == 1 && saved.findings.isEmpty, "capture totals \(saved.totals), findings \(saved.findings)")
+let busy = BusyOnce()
+let retried = try await ToolAgent(name: "r", llm: MockLLM([.toolCall("busy"), .text("ok")]), tools: [busy],
+                                  middleware: [ToolRetryPolicy(tools: ["busy"], maxAttempts: 2)]).respond(AgentInput(text: "go", thread: "t"))
+expect(retried.text == "ok" && busy.calls.n == 2, "tool retry ran \(busy.calls.n) times")
+
 let folder = FileManager.default.temporaryDirectory.appendingPathComponent("swilchain-smoke-\(UUID().uuidString)")
 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 let databasePath = folder.appendingPathComponent("index.db").path
@@ -95,7 +122,7 @@ if #available(macOS 26.0, *) {
 #endif
 
 if problems.isEmpty {
-    print("OK: public consumer: tool agent, retrieval, JSON, telemetry flush, \(linked.count + 5) products linked, FoundationModelsLLM \(apple)")
+    print("OK: public consumer: tool agent, capture and tool retry, retrieval, JSON, telemetry flush, \(linked.count + 5) products linked, FoundationModelsLLM \(apple)")
 } else {
     print("FAIL: public consumer: " + problems.joined(separator: "; "))
     exit(1)

@@ -44,6 +44,7 @@ public struct GeminiBackend: SyncAgentBackend {
         res.model = model
         let t0 = now()
         var final: JSON = [:], errors: [String] = [], open: [String: Int] = [:]
+        let recorder = ProviderToolRecorder(spec.capture)
         let (code, why, err) = try host.stream(args, stdin: "", cwd: spec.cwd, timeoutS: spec.timeoutS, run: spec.workId) { line in
             guard let e = JSON.parse(line) else { return }
             switch e["type"].s {
@@ -54,10 +55,12 @@ public struct GeminiBackend: SyncAgentBackend {
             case "tool_use":
                 let id = e["tool_id"].s.isEmpty ? e["id"].s : e["tool_id"].s
                 open[id] = res.tools.count; res.tools.append(["name": J(e["tool_name"].s), "start": .double(now())])
+                recorder?.started(id: id, name: e["tool_name"].s)
             case "tool_result":
                 let id = e["tool_id"].s.isEmpty ? e["id"].s : e["tool_id"].s
                 if let i = open.removeValue(forKey: id) {
                     res.tools[i]["end"] = .double(now())
+                    recorder?.ended(id: id, failed: e["status"].s == "error")
                     if e["status"].s == "error" {                // say why, as the other adapters do
                         res.tools[i]["error"] = .string(firstNonEmpty(e["error"]["message"].s, e["error"].str ?? "", e["output"].s, "error").cut(200))
                     }
