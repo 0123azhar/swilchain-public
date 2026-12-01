@@ -103,6 +103,10 @@ struct CompletionFrames {
             guard let n = value.optInt, (0...Int.max / 4).contains(n) else { throw SwilError.transport("Invalid token count") }
             return n
         }
+        // Which counts the provider sent at all: a missing count reads 0 but is unavailable, not zero.
+        func reported(_ paths: [String: Usage.Fields]) -> Usage.Fields {
+            paths.reduce(into: []) { if !counts.at($1.key).isNull { $0.insert($1.value) } }
+        }
         let written: Int
         let hour: Int
         if adapter.api == .anthropic {
@@ -111,18 +115,21 @@ struct CompletionFrames {
             usage.cached = try tokens("cache_read_input_tokens")
             usage.input = try tokens("input_tokens") + usage.cached + written
             usage.output = try tokens("output_tokens")
+            usage.reported = reported(["input_tokens": .input, "cache_read_input_tokens": .cached, "output_tokens": .output])
         } else {
             written = 0
             hour = 0
             usage.cached = try tokens("prompt_tokens_details.cached_tokens")
             usage.input = try tokens("prompt_tokens")
             usage.output = try tokens("completion_tokens")
+            usage.reported = reported(["prompt_tokens": .input, "prompt_tokens_details.cached_tokens": .cached, "completion_tokens": .output])
         }
         guard hour <= written, usage.cached <= usage.input else { throw SwilError.transport("Invalid cached token count") }
         if let r = adapter.rates(model) {
             let inputCost = Double(usage.input - usage.cached - written) * r.input + Double(usage.cached) * r.cached
             let writeCost = Double(written - hour) * r.cacheWrite + Double(hour) * r.hourWrite
             usage.costUsd = (inputCost + writeCost + Double(usage.output) * r.output) / 1_000_000
+            usage.costSource = .estimate
         }
         sink.yield(.usage(usage))
     }
