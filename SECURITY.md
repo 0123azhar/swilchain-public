@@ -8,6 +8,7 @@ Please include the affected library (for example `SwilChainMCP`, `SwilChainA2A`,
 
 The maintainer aims to acknowledge a report within 7 days and to agree a disclosure date with you. Credit is given in the changelog unless you prefer otherwise.
 
-## Supported versions
+## Scope of maintenance
 
-Only the latest release receives security fixes.
+Only the latest release receives security fixes. Maintainers investigate credible reports and document the affected
+behavior. Code changes follow the same [completion rule](AGENTS.md#when-development-stops) as all other development.

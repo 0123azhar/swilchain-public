@@ -4,7 +4,45 @@ Swift agent framework (SwiftPM, macOS 14+, no third-party dependencies), one lib
 azarga Studio (`0123azhar/azarga`, `studio/app`), which pins a tagged version. Everything must work identically
 from Claude Code and OpenAI Codex. CLAUDE.md just imports this file.
 
-## Rules for every change
+## When development stops
+
+**Development stops as soon as every founding principle below is demonstrated for the documented scope.** This rule
+applies to every contributor and coding agent. A release tag identifies a snapshot. Creating or changing a tag has no
+effect on the decision.
+
+1. **Check before editing.** For each principle, identify the promised behavior and the test, consumer run or contract
+   check that demonstrates it. Reuse evidence for the same code and environment, accounting for uncommitted changes.
+   If evidence is missing, run the relevant existing check or record what remains unverified.
+2. **Work only on a specific gap.** Before changing code, name the unmet principle, the supported scenario it affects
+   and the observation that would demonstrate success. Limit the change to that gap and verify it through the caller's
+   entry point. Every change must preserve the other principles and the framework contracts below.
+3. **Stop at completion.** Record the evidence for each principle, the required check results and any limits. Once all
+   principles are demonstrated, the required checks pass and there are zero known blockers to those outcomes, development
+   is complete. Make no further code changes. For later readiness requests, return that decision and its evidence.
+
+Anyone may investigate a credible failure or security report. Code work resumes only if evidence shows a founding
+principle or its required verification no longer holds. The same stop rule applies as soon as it is restored. A backlog
+item, proposed enhancement or new release number cannot reopen development.
+
+## Founding principles
+
+- **Replaceable parts.** Models, tools, retrieval, memory and agents have distinct Swift protocols. The core has no
+  third-party dependencies. Providers and integrations live in separate SwiftPM products so callers import only what they use.
+  Verify that a plain-import client can substitute a fixture through the same public protocol as a real implementation.
+- **Composition at the call site.** Callers assemble agents declaratively with a result builder or inject the same
+  components directly. Typed tool arguments define their schemas. Middleware, guardrails and tracing attach through
+  explicit hooks. Streaming exposes execution events, and the asynchronous APIs respect errors and cancellation.
+- **Diagnostics explain recorded work.** A developer inspecting a run and a test decoding its saved artifact must get
+  the same causes and costs. Follow event identities and recorded dependencies. A tool name, timeline order or guess about
+  a model's reasoning cannot explain a retry. Keep capture opt-in, bounded and private by default. Identify missing evidence.
+  In the shared fixture, the decoded capture must show why request A retried and why same-name request B ran only once.
+- **Acceptance requires evidence at the caller's entry point.** Judge the documented outcome through the public API,
+  plain-import consumer or affected client contract. Scripted models and local examples make those checks reproducible.
+  Keep the public API small and documented in DocC. Use the examples, consumer smoke check and first-party contract
+  tests to verify that callers can use the package as documented.
+
+## Framework contracts and verification
+
 - **Best result first, then the fewest tokens.** Command and script output is one OK/FAIL line plus at most 20 lines.
 - **Green before commit:** `swift build --build-tests -Xswiftc -warnings-as-errors` and `swift test`. CI also builds the 13 DocC
   archives and the plain-import client in `Tests/Consumer`, and runs the FoundationModels tests on macOS 26. `.github/ci.sh`
@@ -20,39 +58,5 @@ from Claude Code and OpenAI Codex. CLAUDE.md just imports this file.
 - **Persisted data stays bounded:** a component that stores data takes its limits as `init` parameters with defaults.
 - **Compatibility:** keep stored keys, DDL, wire formats (MCP JSON-RPC, A2A, HTTP) and error texts stable within a minor
   version. Studio's contract tests (`…ContractTests`, fixtures in `Tests/Fixtures/v1`) check them against each release.
-- **Releases:** add the change under "Unreleased" in CHANGELOG.md. A release renames that section and gets a plain semver tag
-  (`0.1.1`, no `v`); once the tag's CI passes, CI publishes the GitHub release from that section. Studio then bumps its pin.
-  Pull requests get a report of public API changes since the latest tag. Never commit secrets.
-
-## When the framework is done
-
-**SwilChain 0.3.1 is accepted for public and Studio use within its documented scope.** The release review closed with
-zero open release blockers. Maintenance is the default. A request for release status can be answered from that decision.
-
-For future releases, use this definition of done:
-
-1. Before editing, name the user-visible outcome, the supported scenario, and the observation that will show it works.
-   Use the README and public API to identify existing promises. The owner sets the scope of new ones.
-2. Verify the outcome through the caller's entry point. For an installation change, run the documented consumer example.
-   For a compatibility change, exercise the affected existing caller or frozen contract. Run the applicable checks in
-   “Rules for every change” above. Keep the release or CI reference and record any unverified environment explicitly.
-3. Accept the release when each agreed outcome has evidence, required checks pass, and zero known blockers remain.
-   A blocker is a concrete failure of an agreed outcome or required check, or a credible safety, security, or data-integrity
-   issue affecting supported use. Investigate a credible report even when a full reproduction is unavailable.
-4. On acceptance, report the version, result, and any known limits, then stop. Reuse evidence for the same revision and
-   environment. Start further work only for a specific new failure, evidence that a supported platform or dependency
-   broke a documented behavior, or an outcome the owner explicitly requests. Scope that work to its trigger.
-   A broad request to check readiness should return the existing decision when there is no new evidence.
-
-### Disposition of the 0.3.1 follow-ups
-
-| Follow-up | Decision at acceptance | When to act |
-| --- | --- | --- |
-| Studio-specific strings and the RAG User-Agent | Preserve the shipped defaults in 0.3.x. | Revisit the affected value when a consumer reports a concrete need or the owner requests a change for a future release. |
-| Actual macOS 14 execution | Runtime on the minimum OS remains unverified. | Record a run when a suitable host is available and verification is requested. A failure of documented behavior qualifies for investigation. |
-| SwiftPM selection of SDK 14.4 | Direct compiler evidence exists. SwiftPM selection remains unverified. | If verifying SDK selection, retain the actual SwiftPM compiler invocation and the corresponding SDK version. |
-| Live FoundationModels inference | Guarded tests passed. A real model reply remains unobserved. | Verify on an available model when requested, or investigate a concrete adapter failure. |
-| Studio's dependency pin | Adoption belongs to Studio. | Update through Studio's dependency workflow when the Studio owner schedules it. |
-
-Possible enhancements, comparisons with other frameworks, and previously recorded verification gaps do not by themselves
-reopen a release. A new feature starts with its own acceptance criteria.
+- **Releases:** add changes under "Unreleased" in CHANGELOG.md. A release renames that section and gets a plain semver
+  tag. Once tagged CI passes, CI publishes the GitHub release from that section. Studio owns its pin. Never commit secrets.
