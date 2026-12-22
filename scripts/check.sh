@@ -1,41 +1,29 @@
 #!/usr/bin/env bash
-# SwilChain's CI checks, runnable on a Mac from the package root: `.github/ci.sh <check> [arguments]`.
-# Each check prints one OK/FAIL line and at most 20 more, and exits non-zero on FAIL. Full logs stay in $CI_LOGS
-# (default .build/ci). On GitHub Actions a check also adds annotations, a step summary and its full log in a folded group.
+# SwilChain's checks. They run on your Mac and need no server: `scripts/check.sh <check> [arguments]`, from any directory.
+# Each check prints one OK/FAIL line and at most 20 more, and exits non-zero on FAIL. Full logs stay in $CHECK_LOGS
+# (default .build/checks). A failure with a location prints as `file:line: error: …`, which terminals and editors link.
 #
+#   all                                 every check that a merge into main and a release need, one line each
 #   toolchain                           record the OS, Xcode, Swift and SDK versions
-#   test [swift test arguments]         run XCTest; name each failed test with its first assertion, or the test that crashed;
-#                                       with --sanitize=thread, applies .github/tsan-suppressions.txt unless TSAN_OPTIONS is set
+#   test [swift test arguments]         build with warnings as errors, then run XCTest; name each failed test with its first
+#                                       assertion, or the test that crashed; with --sanitize=thread, applies
+#                                       scripts/tsan-suppressions.txt unless TSAN_OPTIONS is set
 #   require <log> <Class/test>...       fail unless each named test passed in <log>: not missing, skipped or failed
-#   docc [module...] [--expect M/Sym]   build the DocC archives (default all 13); --expect checks that M documents Sym
+#   docc [module...]                    build the DocC archives (default all 13)
 #   api [base]                          compare the public API with <base> (default the latest release tag)
 #   repeat <runs> <seconds> <filter>    rerun the filtered tests until one fails, at most <runs> times or <seconds>
 #   coverage                            line coverage per product of Sources/SwilChain*, and its least-tested files
 #   smoke                               build and run Tests/Consumer's Smoke and its tests, a client that uses plain imports only
 #   bench <base> [rounds]               Tests/Consumer's Bench against <base> and this checkout, alternately, on one machine
+#
+# The checks use the selected Xcode. For another one, name it: DEVELOPER_DIR=/Applications/<Xcode>.app/Contents/Developer.
 set -uo pipefail
 
-ROOT=$(pwd)
-LOGS=${CI_LOGS:-$ROOT/.build/ci}
-TMP=${RUNNER_TEMP:-$LOGS}
+ROOT=$(cd "$(dirname "$0")/.." && pwd) && cd "$ROOT" || exit 1
+LOGS=${CHECK_LOGS:-$ROOT/.build/checks}
 mkdir -p "$LOGS"
-ON_GH=${GITHUB_ACTIONS:-}
+STRICT=(-Xswiftc -warnings-as-errors)   # the same flags for every build in .build, so that no check compiles another's work again
 
-say_summary() { [ -n "${GITHUB_STEP_SUMMARY:-}" ] && cat >> "$GITHUB_STEP_SUMMARY" || cat > /dev/null; }
-# A workflow command; message and property values are escaped as GitHub requires.
-esc() { local v=${1//%/%25}; v=${v//$'\r'/%0D}; v=${v//$'\n'/%0A}; [ -n "${2:-}" ] && { v=${v//:/%3A}; v=${v//,/%2C}; }; printf '%s' "$v"; }
-annotate() {   # annotate <error|warning|notice> <title> <message> [file] [line]
-    [ -n "$ON_GH" ] || return 0
-    local props; props="title=$(esc "$2" p)"
-    [ -n "${4:-}" ] && props+=",file=$(esc "$4" p)"; [ -n "${5:-}" ] && props+=",line=$5"
-    echo "::$1 $props::$(esc "$3")"
-}
-# The full log, folded, with workflow commands disabled so that log text cannot issue any.
-full_log() {
-    [ -n "$ON_GH" ] || { echo "  full log: $1"; return 0; }
-    local token; token=$(uuidgen)
-    echo "::group::Full log: $(basename "$1")"; echo "::stop-commands::$token"; cat "$1"; echo "::$token::"; echo "::endgroup::"
-}
 rel() { local p=${1#"$ROOT"/}; echo "${p#./}"; }
 
 # Reads XCTest output: one record per failed, skipped or unfinished test, plus the totals and compiler errors.
@@ -84,22 +72,18 @@ report() {
     if [ "$status" = 0 ] && [ "$failed" = 0 ] && ! grep -q '^C' <<< "$records"; then
         echo "OK: $label: $(( ${ex:-0} - ${sk:-0} )) of ${ex:-0} tests passed${sk:+, $sk skipped}" | sed 's/, 0 skipped//'
         grep '^S' <<< "$records" | head -5 | while IFS=$'\t' read -r _ t why; do echo "  skipped $t: $why"; done
-        full_log "$log"; return 0
+        return 0
     fi
     if [ "$failed" -gt 0 ]; then
         echo "FAIL: $label: $failed of ${ex:-?} tests failed"
-        { echo "### $label: $failed failed"; echo; echo "| Test | Where | First assertion |"; echo "|---|---|---|"; } | say_summary
         grep '^F' <<< "$records" | while IFS=$'\t' read -r _ t detail; do
             local loc=${detail%%|*} msg=${detail#*|} file line
             file=$(rel "${loc%:*}"); line=${loc##*:}; [ "$file" = "$line" ] && { file=""; line=""; }
-            lines=$((lines + 1)); [ $lines -le 18 ] && echo "  $t  ${file:+$file:$line  }${msg:0:160}"
-            annotate error "$t" "$msg" "$file" "$line"
-            echo "| \`$t\` | ${file:+$file:$line} | ${msg//|/\\|} |" | say_summary
+            lines=$((lines + 1)); [ $lines -le 18 ] && echo "  ${file:+$file:$line: error: }$t: ${msg:0:160}"
         done
     elif grep -q '^C' <<< "$records"; then
         IFS=$'\t' read -r _ t why <<< "$(grep '^C' <<< "$records" | head -1)"
         echo "FAIL: $label: ${t:-outside a test}: ${why:0:200}"
-        annotate error "${t:-swift test}" "$why"
         grep '^U' <<< "$records" | head -5 | while IFS=$'\t' read -r _ u; do echo "  unfinished: $u"; done
     elif grep -q '^E' <<< "$records"; then
         echo "FAIL: $label: the tests did not compile"
@@ -108,7 +92,7 @@ report() {
         echo "FAIL: $label: swift test exited $status without a failed test"
         grep -v '^\s*$' "$log" | tail -8 | cut -c1-200 | sed 's/^/  /'
     fi
-    full_log "$log"; return 1
+    echo "  full log: $log"; return 1
 }
 
 check_toolchain() {
@@ -118,15 +102,14 @@ check_toolchain() {
     sdk="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null) ($(xcrun --sdk macosx --show-sdk-build-version 2>/dev/null))"
     line="macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion), $(uname -m)), $xcode, Swift $swift, macOS SDK $sdk"
     echo "OK: $line"
-    echo "Toolchain: $line" | say_summary
 }
 
 check_test() {
     local log="$LOGS/test.log" label="swift test${*:+ $*}"
     # Under Thread Sanitizer, apply the reviewed suppressions (quoted: the checkout path may contain spaces).
     if [[ " $* " == *" --sanitize=thread "* && -z "${TSAN_OPTIONS:-}" ]]; then
-        TSAN_OPTIONS="suppressions='$ROOT/.github/tsan-suppressions.txt'" swift test "$@" > "$log" 2>&1
-    else swift test "$@" > "$log" 2>&1; fi
+        TSAN_OPTIONS="suppressions='$ROOT/scripts/tsan-suppressions.txt'" swift test "${STRICT[@]}" "$@" > "$log" 2>&1
+    else swift test "${STRICT[@]}" "$@" > "$log" 2>&1; fi
     report "$log" $? "$label"
 }
 
@@ -146,19 +129,18 @@ check_require() {
     done
     if [ ${#missing[@]} = 0 ]; then echo "OK: required tests passed: ${passed[*]}"; return 0; fi
     echo "FAIL: ${#missing[@]} of $# required tests did not pass"
-    for m in "${missing[@]}"; do echo "  $m"; annotate error "Required test" "$m"; done
+    for m in "${missing[@]}"; do echo "  $m"; done
     return 1
 }
 
 check_docc() {
-    local modules=() expect="" all=0
-    while [ $# -gt 0 ]; do case $1 in --expect) expect=$2; shift 2;; *) modules+=("$1"); shift;; esac; done
-    if [ ${#modules[@]} = 0 ]; then all=1; for d in Sources/SwilChain*; do modules+=("${d#Sources/}"); done; fi
+    local modules=("$@") m
+    if [ $# = 0 ]; then for m in Sources/SwilChain*; do modules+=("${m#Sources/}"); done; fi
     # Symbol graphs are written when a module compiles, so they stay with the build that wrote them.
-    local sg="$TMP/docc-build/symbol-graphs" out="$TMP/docc" log="$LOGS/docc.log"
+    local sg="$LOGS/docc-build/symbol-graphs" out="$LOGS/docc" log="$LOGS/docc.log"
     rm -rf "$out" "$sg"/*.only; mkdir -p "$sg" "$out"; : > "$log"
-    local build=(swift build --scratch-path "$TMP/docc-build" -Xswiftc -emit-symbol-graph -Xswiftc -emit-symbol-graph-dir -Xswiftc "$sg")
-    if [ $all = 1 ]; then "${build[@]}" >> "$log" 2>&1 || { echo "FAIL: symbol graphs did not build"; tail -15 "$log"; return 1; }
+    local build=(swift build --scratch-path "$LOGS/docc-build" -Xswiftc -emit-symbol-graph -Xswiftc -emit-symbol-graph-dir -Xswiftc "$sg")
+    if [ $# = 0 ]; then "${build[@]}" >> "$log" 2>&1 || { echo "FAIL: symbol graphs did not build"; tail -15 "$log"; return 1; }
     else for m in "${modules[@]}"; do "${build[@]}" --target "$m" >> "$log" 2>&1 || { echo "FAIL: $m symbol graph did not build"; tail -15 "$log"; return 1; }; done; fi
     shopt -s nullglob
     for m in "${modules[@]}"; do
@@ -170,74 +152,52 @@ check_docc() {
     done
     local built; built=$(find "$out" -maxdepth 1 -name '*.doccarchive' | wc -l | tr -d ' ')
     [ "$built" = ${#modules[@]} ] || { echo "FAIL: $built of ${#modules[@]} DocC archives built"; return 1; }
-    if [ -n "$expect" ]; then
-        local m=${expect%%/*} sym=${expect#*/} lower page
-        lower=$(tr '[:upper:]' '[:lower:]' <<< "$m"); page="$out/$m.doccarchive/data/documentation/$lower/$(tr '[:upper:]' '[:lower:]' <<< "$sym").json"
-        if [ ! -f "$page" ]; then
-            echo "FAIL: the $m DocC archive has no page for $sym"
-            echo "  pages: $(ls "$out/$m.doccarchive/data/documentation/$lower" 2>/dev/null | head -10 | tr '\n' ' ')"
-            annotate error "DocC" "$m does not document $sym"; return 1
-        fi
-        echo "OK: $built DocC archive(s); $m documents $sym"
-    else echo "OK: $built DocC archives"; fi
+    echo "OK: $built DocC archives"
 }
 
 check_api() {
-    local base=${1:-} log="$LOGS/api.log" outcome detail
-    finish_api() {  # finish_api <outcome> <status> <line> [lines...]: one report per outcome, for the log, summary and job output
-        local o=$1 st=$2 line=$3; shift 3
-        echo "$line"; for l in "$@"; do echo "$l"; done
-        { echo "### Public API: $o${base:+ (baseline $base)}"; echo; echo "$line"; [ $# -gt 0 ] && { echo '```'; printf '%s\n' "$@"; echo '```'; }; } | say_summary
-        [ -n "${GITHUB_OUTPUT:-}" ] && echo "outcome=$o" >> "$GITHUB_OUTPUT"
-        return "$st"
-    }
+    local base=${1:-} log="$LOGS/api.log" breaks count=0 notes status
     if [ -z "$base" ]; then
-        base=$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null) || {
-            annotate error "Public API not compared" "no release tag is reachable from this commit; check that tags were fetched"
-            base=""; finish_api "not compared" 1 "FAIL: public API not compared: no release tag is reachable from HEAD (were tags fetched?)"; return; }
+        base=$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' 2>/dev/null) \
+            || { echo "FAIL: public API not compared: no release tag is reachable from HEAD (try git fetch --tags)"; return 1; }
     fi
-    if ! git rev-parse -q --verify "$base^{commit}" > /dev/null; then
-        annotate error "Public API not compared" "baseline $base is not in this checkout"
-        finish_api "not compared" 1 "FAIL: public API not compared: baseline $base is not in this checkout"; return
+    git rev-parse -q --verify "$base^{commit}" > /dev/null || { echo "FAIL: public API not compared: $base is not in this checkout"; return 1; }
+    # A folder of its own: the comparison builds without the flags of the other checks, and it keeps the built release there.
+    swift package --scratch-path "$LOGS/api-build" diagnose-api-breaking-changes "$base" > "$log" 2>&1; status=$?
+    breaks=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'API breakage: ' | grep -v '^<unknown>' | sed 's/^[[:space:]]*//; s/^💔 //')
+    [ -n "$breaks" ] && count=$(wc -l <<< "$breaks" | tr -d ' ')
+    notes=$(sed -n 's/^Skipping \([^ ]*\) because it does not exist in the baseline.*/\1 (not in the baseline)/p; s/^Skipping \(.*\)/\1/p' "$log" | sort -u | head -4)
+    if [ $status != 0 ] && [ "$count" = 0 ]; then
+        echo "FAIL: public API not compared with $base: the comparison tool failed (exit $status)"
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -v '^\s*$' | tail -12 | cut -c1-200 | sed 's/^/  /'
+        echo "  full log: $log"; return 1
     fi
-    swift package diagnose-api-breaking-changes "$base" > "$log" 2>&1; local status=$?
-    local breaks; breaks=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'API breakage: ' | grep -v '^<unknown>' | sed 's/^[[:space:]]*//; s/^💔 //')
-    local count=0; [ -n "$breaks" ] && count=$(wc -l <<< "$breaks" | tr -d ' ')
-    local notes=(); while IFS= read -r l; do [ -n "$l" ] && notes+=("  not compared: $l"); done \
-        < <(sed -n 's/^Skipping \([^ ]*\) because it does not exist in the baseline.*/\1 (not in the baseline)/p; s/^Skipping \(.*\)/\1/p' "$log" | sort -u | head -4)
-    if [ $status = 0 ] && [ "$count" = 0 ]; then
-        finish_api "unchanged" 0 "OK: public API unchanged since $base: no breaking changes" ${notes[@]+"${notes[@]}"}
-    elif [ "$count" -gt 0 ]; then
-        # The maintainer's policy: intentional API changes are allowed, and each one is noted under Unreleased in CHANGELOG.md.
-        annotate warning "Public API changed" "$count changes since $base can break callers; note them under Unreleased in CHANGELOG.md"
-        local shown=(${notes[@]+"${notes[@]}"}); while IFS= read -r b; do shown+=("  ${b:0:200}"); done < <(head -15 <<< "$breaks")
-        [ "$count" -gt 15 ] && shown+=("  … $((count - 15)) more in $log")
-        finish_api "changed" 0 "OK: public API changed since $base: $count $( [ "$count" = 1 ] && echo change || echo changes) can break callers; note them under Unreleased in CHANGELOG.md" "${shown[@]}"
-    else
-        detail=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'error:|fatal:' | head -1 | cut -c1-200)
-        annotate error "Public API not compared" "the comparison with $base failed: ${detail:-exit $status}"
-        local tail=(); while IFS= read -r l; do tail+=("  ${l:0:200}"); done < <(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -v '^\s*$' | tail -12)
-        finish_api "not compared" 1 "FAIL: public API not compared with $base: the comparison tool failed (exit $status)" "${tail[@]}"
-        full_log "$log"; return 1
-    fi
+    # The maintainer's policy: intentional API changes are allowed, and each one is noted under Unreleased in CHANGELOG.md.
+    if [ "$count" = 0 ]; then echo "OK: public API unchanged since $base: no breaking changes"
+    else echo "OK: public API changed since $base: $count breaking change(s); note each one under Unreleased in CHANGELOG.md"; fi
+    [ -n "$notes" ] && sed 's/^/  not compared: /' <<< "$notes"
+    [ "$count" -gt 0 ] && head -15 <<< "$breaks" | cut -c1-200 | sed 's/^/  /'
+    [ "$count" -gt 15 ] && echo "  … $((count - 15)) more in $log"
+    return 0
 }
 
 check_repeat() {
-    local runs=$1 budget=$2 filter=$3 log="$LOGS/repeat.log" n=0 start=$SECONDS
-    swift build --build-tests > "$LOGS/repeat-build.log" 2>&1 || { report "$LOGS/repeat-build.log" 1 "repeat build"; return 1; }
+    [ $# = 3 ] || { echo "FAIL: usage: check.sh repeat <runs> <seconds> <filter>"; return 1; }
+    local runs=$1 budget=$2 filter=$3 log="$LOGS/repeat.log" n=0 start ex note=""
+    swift build --build-tests "${STRICT[@]}" > "$LOGS/repeat-build.log" 2>&1 || { report "$LOGS/repeat-build.log" 1 "repeat build"; return 1; }
+    start=$SECONDS
     while [ $n -lt "$runs" ] && [ $((SECONDS - start)) -lt "$budget" ]; do
         n=$((n + 1))
         swift test --skip-build --filter "$filter" > "$log" 2>&1 || { report "$log" 1 "run $n of $runs ($filter)"; return 1; }
     done
-    local ex; ex=$(parse_xctest "$log" | grep '^T' | tail -1 | cut -f2)
+    ex=$(parse_xctest "$log" | grep '^T' | tail -1 | cut -f2)
     [ "${ex:-0}" -gt 0 ] || { echo "FAIL: repeat: the filter $filter matched no tests"; return 1; }
-    local note=""; [ $n -lt "$runs" ] && note=", stopped by the ${budget} s budget"
+    [ $n -lt "$runs" ] && note=", stopped by the ${budget} s budget"
     echo "OK: $n runs of $ex tests passed ($filter) in $((SECONDS - start)) s$note"
-    echo "Repeat: $n runs of $ex tests passed in $((SECONDS - start)) s$note" | say_summary
 }
 
 check_coverage() {
-    local scratch="$TMP/coverage" log="$LOGS/coverage.log" json
+    local scratch="$LOGS/coverage" log="$LOGS/coverage.log" json
     swift test --enable-code-coverage --scratch-path "$scratch" > "$log" 2>&1
     report "$log" $? "swift test --enable-code-coverage" > "$LOGS/coverage-test.txt" || { cat "$LOGS/coverage-test.txt"; return 1; }
     # SwiftPM writes llvm-cov's export for the run; --show-codecov-path finds it in either build layout.
@@ -255,12 +215,6 @@ check_coverage() {
     echo "  most untested lines:"
     awk -F'\t' '{ printf "%d\t%s\t%d\t%d\n", $2 - $3, $1, $3, $2 }' <<< "$rows" | sort -rn | head -4 \
         | awk -F'\t' '{ printf "    %-52s %4d of %d lines untested\n", $2, $1, $4 }'
-    {
-        echo "### Line coverage: $tv / $tc ($tp%)"; echo; echo "| Product | Coverage | Lines |"; echo "|---|---:|---:|"
-        awk -F'\t' '{ printf "| %s | %.1f%% | %d / %d |\n", $1, $4, $2, $3 }' <<< "$table"
-        echo; echo "Files with the most untested lines:"; echo; echo "| File | Untested | Lines |"; echo "|---|---:|---:|"
-        awk -F'\t' '{ printf "%d\t%s\t%d\n", $2 - $3, $1, $2 }' <<< "$rows" | sort -rn | head -15 | awk -F'\t' '{ printf "| %s | %d | %d |\n", $2, $1, $3 }'
-    } | say_summary
 }
 
 consumer_build() {   # consumer_build <swilchain path> <scratch> <product> <configuration>
@@ -269,35 +223,32 @@ consumer_build() {   # consumer_build <swilchain path> <scratch> <product> <conf
 }
 
 check_smoke() {
-    local scratch="$TMP/consumer" log
+    local scratch="$LOGS/consumer" log
     log="$LOGS/consumer-Smoke-$(basename "$scratch").log"
     consumer_build "$ROOT" "$scratch" Smoke debug || {
         echo "FAIL: the public consumer did not build with plain imports"
         sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^/.*error: ' | head -10 | while read -r e; do echo "  $(rel "$e" | cut -c1-200)"; done
-        full_log "$log"; return 1; }
+        echo "  full log: $log"; return 1; }
     "$scratch/debug/Smoke" || return 1
     log="$LOGS/consumer-tests.log"
     SWILCHAIN_PATH=$ROOT swift test --package-path "$ROOT/Tests/Consumer" --manifest-cache none --scratch-path "$scratch" > "$log" 2>&1 || {
         echo "FAIL: the public consumer's tests"
         sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'error:' | head -10 | while read -r e; do echo "  $(rel "$e" | cut -c1-200)"; done
-        full_log "$log"; return 1; }
+        echo "  full log: $log"; return 1; }
     echo "OK: consumer tests ($(grep -Eo 'Executed [0-9]+ tests?' "$log" | tail -1 | grep -Eo '[0-9]+') passed)"
 }
 
 check_bench() {
+    [ $# -gt 0 ] || { echo "FAIL: usage: check.sh bench <base> [rounds]"; return 1; }
     local base=$1 rounds=${2:-5} limit=${BENCH_MAX_RATIO:-1.3} floor=${BENCH_MIN_SECONDS:-0.05}
-    # A CI checkout has remote-tracking branches only, so a branch name such as `main` resolves as origin/main.
-    if ! git rev-parse -q --verify "$base^{commit}" > /dev/null && git rev-parse -q --verify "origin/$base^{commit}" > /dev/null; then
-        base="origin/$base"
-    fi
     git rev-parse -q --verify "$base^{commit}" > /dev/null || { echo "FAIL: bench: $base is not in this checkout"; return 1; }
-    local wt="$TMP/bench-base/swilchain-public"
+    local wt="$LOGS/bench-base/swilchain-public"
     drop_base() { git worktree remove --force "$wt" > /dev/null 2>&1; rm -rf "$wt"; git worktree prune; }
     drop_base
     git worktree add --detach "$wt" "$base" > "$LOGS/bench-worktree.log" 2>&1 || { echo "FAIL: bench: cannot check out $base"; tail -3 "$LOGS/bench-worktree.log"; return 1; }
-    consumer_build "$wt" "$TMP/bench-old" Bench release || { drop_base; echo "FAIL: bench does not build against $base"; tail -5 "$LOGS/consumer-Bench-bench-old.log"; return 1; }
-    consumer_build "$ROOT" "$TMP/bench-new" Bench release || { echo "FAIL: bench does not build against this checkout"; tail -5 "$LOGS/consumer-Bench-bench-new.log"; return 1; }
-    local old="$TMP/bench-old/release/Bench" new="$TMP/bench-new/release/Bench" r
+    consumer_build "$wt" "$LOGS/bench-old" Bench release || { drop_base; echo "FAIL: bench does not build against $base"; tail -5 "$LOGS/consumer-Bench-bench-old.log"; return 1; }
+    consumer_build "$ROOT" "$LOGS/bench-new" Bench release || { echo "FAIL: bench does not build against this checkout"; tail -5 "$LOGS/consumer-Bench-bench-new.log"; return 1; }
+    local old="$LOGS/bench-old/release/Bench" new="$LOGS/bench-new/release/Bench" r
     : > "$LOGS/bench-old.txt"; : > "$LOGS/bench-new.txt"
     for r in $(seq 1 "$rounds"); do   # alternate the order, so a machine that speeds up or slows down affects both alike
         if [ $((r % 2)) = 1 ]; then "$old" >> "$LOGS/bench-old.txt" && "$new" >> "$LOGS/bench-new.txt"
@@ -317,13 +268,47 @@ check_bench() {
     if [ -n "$slower" ]; then echo "FAIL: bench: $slower more than ${limit}× slower than $base (median of $rounds rounds, same corpus)"
     else echo "OK: bench: no metric more than ${limit}× slower than $base (median of $rounds rounds, same corpus)"; fi
     awk -F'\t' -v b="${base:0:10}" '{ printf "  %-16s %s %7.3f s   this %7.3f s   %5.2f× %s\n", $1, b, $2, $3, $4, $5 }' <<< "$result"
-    { echo "### Benchmark against $base (median of $rounds rounds)"; echo; echo "| Metric | Base s | This s | Ratio |"; echo "|---|---:|---:|---:|"
-      awk -F'\t' '{ printf "| %s | %.3f | %.3f | %.2f× %s |\n", $1, $2, $3, $4, $5 }' <<< "$result"; } | say_summary
-    [ -z "$slower" ] || { annotate error "Benchmark" "$slower slower than $base by more than ${limit}×"; return 1; }
+    [ -z "$slower" ]
+}
+
+# One check of `all`: its first line when it passes, all it printed when it fails.
+step() {
+    local out
+    if out=$("$@" 2>&1); then head -1 <<< "$out" | cut -c1-160; else echo "$out"; return 1; fi
+}
+
+# The tests whose outcome depends on how tasks interleave: they cancel turns or run tools at the same time. Such a test can pass
+# most runs (one failed 1 run in 7, another 1 in 150), so a single run proves little.
+INTERLEAVED='AgentStreamTests|ToolAgentMiddlewareTests/testCancellingATurn|ExamplesTests/testShowEndsACancelledTurn|InterruptionTests/testCancell|Capture[A-Za-z]+Tests'
+
+check_all() {
+    local start=$SECONDS failed=0 rev others="$LOGS/all-others.txt" pid
+    rev=$(git rev-parse --short HEAD); [ -z "$(git status --porcelain)" ] || rev+=" + uncommitted changes"
+    check_toolchain
+    # These three have their own build folders, so they run beside the tests: in a process group of their own, which ctrl-c ends too.
+    set -m
+    { bad=0; step check_smoke || bad=1; step check_docc || bad=1; step check_api || bad=1; exit $bad; } < /dev/null > "$others" 2>&1 & pid=$!
+    set +m
+    trap 'kill -- -$pid 2> /dev/null; exit 130' INT TERM
+    if step check_test; then
+        # FoundationModelsLLM needs macOS 26. Its regressions must have run there, not been skipped or left out of the build.
+        if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]; then
+            step check_require "$LOGS/test.log" FoundationModelsLLMTests/testRepeatedIdenticalCallsReplayTheirOwnResults \
+                FoundationModelsLLMTests/testCancelledCallNeverReachesTheModel \
+                FoundationModelsLLMTests/testCallCancelledDuringTheAvailabilityQueryNeverReachesTheModel || failed=1
+        else echo "note: this macOS has no FoundationModels, so SwilChainFoundationModels was not tested"; fi
+        step check_repeat 60 60 "$INTERLEAVED" || failed=1
+    else failed=1; fi
+    wait $pid || failed=1
+    trap - INT TERM
+    cat "$others"
+    if [ $failed = 0 ]; then echo "OK: all checks passed for $rev in $((SECONDS - start)) s"; return 0; fi
+    echo "FAIL: not all checks passed for $rev"; return 1
 }
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in
+    all) check_all ;;
     toolchain) check_toolchain ;;
     test) check_test "$@" ;;
     require) check_require "$@" ;;
@@ -333,5 +318,5 @@ case $cmd in
     coverage) check_coverage ;;
     smoke) check_smoke ;;
     bench) check_bench "$@" ;;
-    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; exit 2 ;;
 esac

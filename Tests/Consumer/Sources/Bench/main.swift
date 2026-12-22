@@ -1,5 +1,5 @@
 // Times retrieval and trace draining on a fixed synthetic corpus through public API that 0.3.0 already had, so that
-// `.github/ci.sh bench <base>` can build this same file against two revisions and compare them on one machine.
+// `scripts/check.sh bench <base>` can build this same file against two revisions and compare them on one machine.
 // Prints "<metric> <seconds>" per line, or FAIL and exit status 1 when a result is wrong.
 import Foundation
 import SwilChainCore

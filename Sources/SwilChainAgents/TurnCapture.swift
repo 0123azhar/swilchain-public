@@ -28,6 +28,15 @@ struct TurnCapture: Sendable {
 
     func name(_ value: String, _ space: String) -> String { session.name(value, space) }
 
+    /// Records that a backend run starts in this turn, opaque to capture, and returns the scope the backend records in.
+    func backend(_ engine: String) -> CaptureScope {
+        let boundary = record(.opaqueBoundary, [CaptureLink(.partOf, turn)]) {
+            $0.reason = CaptureCode(rawValue: "backend")
+            $0.name = name(engine, "backend")
+        }
+        return session.scope.child(boundary, turn: turn)
+    }
+
     /// The turn's end; `final` is the response that answered, `usage` a backend run's reported total.
     func end(_ error: (any Error)?, final: CaptureEventID? = nil, usage: CaptureUsage? = nil) {
         record(.turnEnded, [CaptureLink(.endOf, turn)] + (final.map { [CaptureLink(.producedBy, $0)] } ?? [])) {

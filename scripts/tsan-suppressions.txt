@@ -1,4 +1,4 @@
-# Thread Sanitizer suppressions for the extended checks (TSAN_OPTIONS=suppressions=<this file>). Keep each entry narrow,
+# Thread Sanitizer suppressions, applied by `scripts/check.sh test --sanitize=thread`. Keep each entry narrow,
 # with the evidence that it is not a real race.
 #
 # FairScheduler is an actor whose executor is a DispatchSerialQueue, so all of its state is accessed from jobs that the queue

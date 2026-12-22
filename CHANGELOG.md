@@ -1,5 +1,24 @@
 # SwilChain changelog
 
+## Unreleased
+
+### Fixed
+
+- SwilChainAgents builds again with older Swift 6 toolchains. In 0.4.0, Swift 6.1.2 (Xcode 16.4) crashed compiling
+  `BackendAgent`, and Swift 6.3.3 (Xcode 26.6) never finished compiling the module. The backend run is now compiled apart from
+  its capture bookkeeping. The API, the recorded events and their order are unchanged.
+- Commands in an `AgentTerm` session start with default signal handling. They used to inherit the signals their host ignores, so
+  ctrl-c did nothing when the host was a script's background job, and pipelines such as `yes | head -1` reported a broken pipe.
+- A ctrl-c sent right after a terminal command starts now interrupts it. The launch returned before the command had claimed its
+  terminal, so an interrupt sent within that first moment reached nobody and the command ran on.
+
+### Changed
+
+- The checks run on the maintainer's Mac; the GitHub Actions workflows are gone. `scripts/check.sh all` is the gate for `main`, and
+  `scripts/release.sh` tags a version only after that gate passed for its commit. 0.4.0 was merged and tagged before its checks
+  finished. The hosted checks last ran on 2026-12-22: the package builds with Swift 6.0, 6.1.2, 6.3.3 and 6.4, and every test passes
+  with 6.0, 6.1.2 and 6.4.
+
 ## 0.4.0
 
 ### Added

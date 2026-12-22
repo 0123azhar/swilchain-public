@@ -1,0 +1,13 @@
+{
+	// Single tests run, debug and show coverage in the Testing view (Swift extension). The checks are tasks (tasks.json).
+	"files.insertFinalNewline": true,
+	"files.trimFinalNewlines": true,
+	"files.trimTrailingWhitespace": true,
+	"[swift]": {
+		// Lines are wrapped by hand at up to about 140 columns. A formatter would rewrite most files.
+		"editor.formatOnSave": false,
+		"editor.rulers": [140]
+	},
+	// Coverage of the framework itself, as in `scripts/check.sh coverage`.
+	"swift.excludeFromCodeCoverage": ["Examples", "Tests"]
+}

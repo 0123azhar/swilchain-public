@@ -31,38 +31,35 @@ public actor BackendAgent: Agent {
         let cap = TurnCapture.begin(agent: name, thread: input.thread, depth: (AgentContext.current.get()?.depth ?? 0) + 1)
         var usage: CaptureUsage?
         do {
-            let out = try await turn(input, cap, &usage)
+            let engine = backend.name, scope = cap?.backend(engine), asked = now()
+            let r = try await run(input, asked: asked, capture: scope)
+            if cap != nil { usage = CaptureUsage(r) }
+            guard r.ok else { throw SwilError.runtime(r.error.isEmpty ? "\(engine) run failed" : r.error) }
+            if let m = memory {
+                try await m.append(input.thread, [ChatTurn(role: "user", text: input.text, at: asked), ChatTurn(role: "assistant", text: r.text, at: now())])
+                try await m.setSession(input.thread, id: r.sessionId, backend: engine, at: now())
+            }
             cap?.end(nil, usage: usage)
-            return out
+            return AgentOutput(text: r.text, data: r.data, sessionId: r.sessionId, engine: engine)
         } catch {
             cap?.end(error, usage: usage)
             throw error
         }
     }
 
-    private func turn(_ input: AgentInput, _ cap: TurnCapture?, _ usage: inout CaptureUsage?) async throws -> AgentOutput {
+    /// The backend run inside its "agent" span. Kept apart from the capture bookkeeping (`TurnCapture.backend` records the boundary
+    /// first): Swift 6.1.2 crashed and Swift 6.3.3 hung compiling the function that held both.
+    private func run(_ input: AgentInput, asked: Double, capture: CaptureScope?) async throws -> RunResult {
         var spec = base
         spec.prompt = input.text
-        if let cap {
-            let boundary = cap.record(.opaqueBoundary, [CaptureLink(.partOf, cap.turn)]) { $0.reason = CaptureCode(rawValue: "backend"); $0.name = cap.name(backend.name, "backend") }
-            spec.capture = cap.session.scope.child(boundary, turn: cap.turn)
-        }
-        let asked = now(), engine = backend.name
+        if let capture { spec.capture = capture }
+        let engine = backend.name
         if !input.fresh, let m = memory { spec.resumeId = try await m.resumeId(input.thread, backend: engine, now: asked) }
         let backend = self.backend, tracer = self.tracer, name = self.name, run = spec
         let attrs = SpanAttributes(run: run.workId, scope: run.project, provider: engine, model: run.model)
-        let r: RunResult
         if let sync = backend as? any SyncAgentBackend, let tracer = tracer as? any SyncTracer {
-            r = try await Blocking.run(on: queue) { try tracer.with("agent", name, attrs) { try sync.run(run, onSession: nil) } }
-        } else {
-            r = try await tracer.with("agent", name, attrs) { try await backend.run(run, onSession: nil) }
+            return try await Blocking.run(on: queue) { try tracer.with("agent", name, attrs) { try sync.run(run, onSession: nil) } }
         }
-        if cap != nil { usage = CaptureUsage(r) }
-        guard r.ok else { throw SwilError.runtime(r.error.isEmpty ? "\(engine) run failed" : r.error) }
-        if let m = memory {
-            try await m.append(input.thread, [ChatTurn(role: "user", text: input.text, at: asked), ChatTurn(role: "assistant", text: r.text, at: now())])
-            try await m.setSession(input.thread, id: r.sessionId, backend: engine, at: now())
-        }
-        return AgentOutput(text: r.text, data: r.data, sessionId: r.sessionId, engine: engine)
+        return try await tracer.with("agent", name, attrs) { try await backend.run(run, onSession: nil) }
     }
 }

@@ -459,7 +459,8 @@ private final class ScreenBuffer {
     private let writer = DispatchQueue(label: "studio.pty.write")
     private let queue: DispatchQueue
 
-    /// Nil when `args[0]` is not executable or the folder `cwd` does not exist.
+    /// Nil when `args[0]` is not executable or the folder `cwd` does not exist. Returns once the child owns its terminal, so a ctrl-c
+    /// written next interrupts it.
     @_spi(Internal) public init?(_ args: [String], cwd: String, env: [String: String], cols: Int, rows: Int, queue: DispatchQueue = .main,
                  onData: (@Sendable ([UInt8]) -> Void)? = nil, onExit: (@Sendable (Int32) -> Void)? = nil) {
         self.queue = queue
@@ -473,16 +474,31 @@ private final class ScreenBuffer {
         defer { argv.forEach { free($0) }; envp.forEach { free($0) }; free(dir) }
         var master: Int32 = -1, unblocked = sigset_t()
         sigemptyset(&unblocked)
+        // `forkpty` returns here before the child has claimed the terminal, and a ctrl-c written until then reaches nobody. So the child
+        // writes a byte to this pipe once the terminal is its own and its signals are set.
+        var ends: [Int32] = [-1, -1], byte: UInt8 = 1
+        guard pipe(&ends) == 0 else { return nil }
+        let (readEnd, writeEnd) = (ends[0], ends[1])
+        _ = fcntl(readEnd, F_SETFD, FD_CLOEXEC); _ = fcntl(writeEnd, F_SETFD, FD_CLOEXEC)
         let child = forkpty(&master, nil, nil, &size)
-        if child < 0 { return nil }
+        if child < 0 { Darwin.close(readEnd); Darwin.close(writeEnd); return nil }
         if child == 0 {
-            sigprocmask(SIG_SETMASK, &unblocked, nil)       // a pool or dispatch thread blocks signals; ctrl-c must reach the command
+            // Ctrl-c must reach the command, and a closed pipe must end it. The host can ignore those signals, which outlives exec (`Sh`
+            // ignores SIGPIPE, a script's background job starts with SIGINT ignored), and a pool or dispatch thread blocks them.
+            var number: Int32 = 1
+            while number < NSIG { signal(number, SIG_DFL); number += 1 }
+            sigprocmask(SIG_SETMASK, &unblocked, nil)
+            _ = Darwin.write(writeEnd, &byte, 1)
             var f: Int32 = 3
             while f < maxFd { Darwin.close(f); f += 1 }       // the app's files and sockets stay out of the shell
             if chdir(dir) != 0 { _exit(127) }               // never run the command in the host's own folder
             execve(argv[0], argv, envp)
             _exit(127)
         }
+        Darwin.close(writeEnd)
+        var ready = pollfd(fd: readEnd, events: Int16(POLLIN), revents: 0)
+        while poll(&ready, 1, 1000) < 0, errno == EINTR {}       // a child that dies first ends the wait too
+        Darwin.close(readEnd)
         pid = child; fd = master
         Thread.detachNewThread { [self, master] in readLoop(master, child) }
     }

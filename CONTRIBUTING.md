@@ -14,12 +14,22 @@ The framework has no third-party dependencies, and its tests make no network or 
 ## Verify a checkout
 
 ```sh
-swift build --build-tests -Xswiftc -warnings-as-errors
-swift test                     # includes the Examples target
+scripts/check.sh test          # builds with warnings as errors and runs every test, those of the Examples included
+scripts/check.sh all           # every check that a merge needs
 ```
 
-CI runs the same checks through `.github/ci.sh`, which you can run too: `.github/ci.sh smoke` builds a client that uses
-plain imports only, and `.github/ci.sh` without arguments lists the others.
+The checks run on your Mac; there is no hosted CI. `scripts/check.sh` without arguments lists the single ones. For example,
+`scripts/check.sh smoke` builds a client that uses plain imports only.
+
+In VS Code, **Terminal > Run Task** lists the same checks and shows their failures in the Problems panel. With the
+recommended Swift extension, the **Testing** view runs, debugs and measures the coverage of single tests.
+
+A pull request can merge once `scripts/check.sh all` passes on its last commit. The checks use the Xcode you have selected.
+Compilers differ: 0.4.0 builds with Swift 6.4, but not with 6.1.2 or 6.3.3. If you have another Xcode, check with it too:
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode_16.app/Contents/Developer scripts/check.sh test
+```
 
 ## Reporting a failure
 

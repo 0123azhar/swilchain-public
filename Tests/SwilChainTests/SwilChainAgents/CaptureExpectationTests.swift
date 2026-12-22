@@ -111,8 +111,9 @@ final class CaptureExpectationTests: XCTestCase {
         XCTAssertEqual(reason { try tampered.noFinding(.toolBlocked) }, .insufficientEvidence)
         XCTAssertEqual(reason { try tampered.blocked(b) }, .insufficientEvidence)
         XCTAssertEqual(reason { try tampered.noFinding(.captureIncomplete) }, .violated)
-        // Dropped by the recorder: every event before the block is kept, the block and what follows are not.
-        let kept = try XCTUnwrap(full.events.firstIndex { $0.kind == .toolBlocked })
+        // Dropped by the recorder: both requests are kept, the block and what follows are not. Requests are recorded before any
+        // tool runs; the two calls then run at the same time, so a later cut could fall on either side of the block.
+        let kept = try XCTUnwrap(full.events.lastIndex { $0.kind == .toolRequested }) + 1
         let cut = try CaptureExpectations(await blockedRun(limits: CaptureLimits(maxEvents: kept)), scenario: "blocked")
         let cutB = try cut.toolRequest(step: 1, position: 1)
         XCTAssertTrue(cut.artifact.events(.toolBlocked).isEmpty)
