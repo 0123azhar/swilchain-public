@@ -476,7 +476,11 @@ private final class ScreenBuffer {
         let child = forkpty(&master, nil, nil, &size)
         if child < 0 { return nil }
         if child == 0 {
-            sigprocmask(SIG_SETMASK, &unblocked, nil)       // a pool or dispatch thread blocks signals; ctrl-c must reach the command
+            // Ctrl-c must reach the command, and a closed pipe must end it. The host can ignore those signals, which outlives exec (`Sh`
+            // ignores SIGPIPE, a script's background job starts with SIGINT ignored), and a pool or dispatch thread blocks them.
+            var number: Int32 = 1
+            while number < NSIG { signal(number, SIG_DFL); number += 1 }
+            sigprocmask(SIG_SETMASK, &unblocked, nil)
             var f: Int32 = 3
             while f < maxFd { Darwin.close(f); f += 1 }       // the app's files and sockets stay out of the shell
             if chdir(dir) != 0 { _exit(127) }               // never run the command in the host's own folder

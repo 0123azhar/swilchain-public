@@ -194,4 +194,33 @@ final class CaptureBackendTests: XCTestCase {
         XCTAssertEqual(try a.single(.turnEnded).outcome, .ok)
         XCTAssertEqual(Set(a.findings.map(\.code)), [.opaqueBoundary, .providerLinkUnknown])
     }
+
+    func testBackendAgentKeepsAFailedRunsUsageAndTheCallersOwnScope() async throws {
+        struct Failing: AgentBackend {
+            let name = "failing"
+            func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) async throws -> RunResult {
+                spec.capture?.session.record(.backendStarted, turn: spec.capture?.turn, links: []) { $0.attempt = 1 }
+                var r = RunResult(ok: false, provider: name)
+                r.usage = ["input": 17, "cached": 0, "output": 3]
+                return r
+            }
+        }
+        let capture = CaptureSession()
+        do {
+            _ = try await capture.run { try await BackendAgent(name: "f", backend: Failing(), base: RunSpec(prompt: "", cwd: "/tmp")).respond(AgentInput(text: "p", thread: "t")) }
+            XCTFail("a failed run must throw")
+        } catch { XCTAssertEqual("\(error)", "failing run failed") }
+        let a = capture.finalize(), turn = try a.single(.turnStarted), cost = a.cost(turn.id)
+        XCTAssertEqual(try a.single(.turnEnded).outcome, .failed)
+        XCTAssertEqual([cost.inputTokens, cost.outputTokens], [17, 3])          // a failed run spent tokens too
+        XCTAssertEqual(try a.single(.backendStarted).turn, turn.id)
+        // Outside a captured turn, a scope the caller put in the base specification still reaches the backend.
+        let own = CaptureSession()
+        var base = RunSpec(prompt: "", cwd: "/tmp")
+        base.capture = own.scope
+        _ = try? await BackendAgent(name: "f", backend: Failing(), base: base).respond(AgentInput(text: "p", thread: "t"))
+        let o = own.finalize()
+        XCTAssertEqual(o.events(.backendStarted).count, 1)
+        XCTAssertEqual(o.events(.turnStarted).count, 0)
+    }
 }

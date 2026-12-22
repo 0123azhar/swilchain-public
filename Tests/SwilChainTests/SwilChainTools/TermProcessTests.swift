@@ -80,6 +80,20 @@ final class TermProcessTests: Base {
         XCTAssertEqual(kill(pid, 0), -1, "the stopped command \(pid) is still alive")
     }
 
+    // A script's background job starts with SIGINT ignored, and `Sh` makes the whole host ignore SIGPIPE. Commands inherited both: ctrl-c
+    // did nothing, and a writer whose reader had gone reported a broken pipe.
+    func testCommandsDoNotInheritSignalsTheHostIgnores() async throws {
+        let before = [SIGINT, SIGPIPE].map { ($0, signal($0, SIG_IGN)) }
+        defer { for (number, handler) in before { signal(number, handler) } }
+        let term = AgentTerm(root: tmp, sandbox: unsandboxed)
+        _ = await term.run("touch began; sleep 30", wait: 0)
+        try await waitFor(Files.join(tmp, "began"))
+        let interrupted = await term.write(1, "", key: "ctrl-c", wait: 10)
+        XCTAssertEqual(interrupted, "FAIL: exit 130\n^C")
+        let piped = await term.run("yes | head -1")
+        XCTAssertEqual(piped, "OK: exit 0\ny")
+    }
+
     // Two reads waiting on one session both saw its exit, and both wrote the exit line to the host's log.
     func testConcurrentReadsAtExitLogTheExitOnce() async {
         let lines = Locked<[String]>([])
