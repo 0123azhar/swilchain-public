@@ -1,8 +1,7 @@
 # SwilChain
 
 Swift agent framework (SwiftPM, macOS 14+, no third-party dependencies), one library per concept. Its first client is the
-azarga Studio (`0123azhar/azarga`, `studio/app`), which pins a tagged version. Everything must work identically
-from Claude Code and OpenAI Codex. CLAUDE.md just imports this file.
+azarga Studio (`0123azhar/azarga`, `studio/app`), which pins a tagged version.
 
 ## When development stops
 
