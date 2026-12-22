@@ -88,10 +88,13 @@ public final class MCPToolServer: Sendable {
         return (JSON.parse(line).map(handle) ?? Self.parseError).map { $0.dump() }
     }
 
-    /// Serve stdin until it closes, one JSON-RPC message per line each way.
-    public func serve() {
-        while let line = readLine(strippingNewline: true) {
-            if let r = handleLine(line) { FileHandle.standardOutput.write(Data((r + "\n").utf8)) }
+    /// Serve stdin until it closes or the client stops reading, one JSON-RPC message per line each way.
+    public func serve() { serve(to: .standardOutput) { readLine(strippingNewline: true) } }
+
+    func serve(to output: FileHandle, _ next: () -> String?) {
+        while let line = next() {
+            guard let r = handleLine(line) else { continue }
+            do { try output.write(contentsOf: Data((r + "\n").utf8)) } catch { return }   // the client has gone
         }
     }
 

@@ -524,12 +524,16 @@ private final class ScreenBuffer {
             }
             if go { queue.async { [weak self] in self?.drain() } }
         }
-        if isClosed {                                               // owner closed it: hang up, then insist
+        var pause: UInt32 = 1000                                    // a command can close its terminal and run on: the owner may still close it
+        while !isClosed, !reaped {
+            reaped = waitpid(child, &status, WNOHANG) != 0
+            if !reaped { usleep(pause); pause = min(pause * 2, 50_000) }
+        }
+        if !reaped {                                                // owner closed it: hang up, then insist
             kill(-child, SIGHUP); kill(child, SIGHUP)
             for _ in 0..<20 where !reaped { reaped = waitpid(child, &status, WNOHANG) != 0; if !reaped { usleep(50_000) } }
-            if !reaped { kill(-child, SIGKILL); kill(child, SIGKILL) }
+            if !reaped { kill(-child, SIGKILL); kill(child, SIGKILL); waitpid(child, &status, 0) }
         }
-        if !reaped { waitpid(child, &status, 0) }
         state.withLock { $0.closed = true; Darwin.close(fd) }
         let code = status & 0x7F == 0 ? (status >> 8) & 0xFF : 128 + (status & 0x7F)
         queue.async { [weak self] in self?.drain(); self?.onExit?(code) }

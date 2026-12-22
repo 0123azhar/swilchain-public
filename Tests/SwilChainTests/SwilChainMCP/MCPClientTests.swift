@@ -171,6 +171,33 @@ final class MCPClientTests: Base {
         XCTAssertEqual(launches.v, 2)
     }
 
+    // The first server closes its input before it answers initialize, so the client's next message has no reader. That write raised an
+    // Objective-C exception nobody could catch, and the host ended with it.
+    func testAServerThatStopsReadingFailsTheRequestNotTheHost() async throws {
+        let peer = """
+        import json, os, sys, time
+        line = sys.stdin.readline()
+        if os.environ.get('DEAF'): os.close(0)
+        print(json.dumps({'id': json.loads(line)['id'], 'result': {}}), flush=True)
+        if os.environ.get('DEAF'): time.sleep(30)
+        for line in sys.stdin:
+            m = json.loads(line)
+            if 'id' in m: print(json.dumps({'id': m['id'], 'result': m['method']}), flush=True)
+        """
+        let launches = Locked(0)
+        let client = MCPClient("local", client: "test") {
+            launches.withValue { $0 += 1 }
+            return ("/usr/bin/python3", ["-u", "-c", peer], launches.v == 1 ? ["DEAF": "1"] : nil)
+        }
+        do {
+            _ = try await client.request("one", timeout: 5)
+            XCTFail("used a server that does not read")
+        } catch { XCTAssertEqual("\(error)", "local's MCP server stopped") }
+        let reply = try await client.request("one", timeout: 5)
+        XCTAssertEqual(reply.s, "one")
+        XCTAssertEqual(launches.v, 2)
+    }
+
     /// Whether `pid` is a live process (a zombie counts as gone).
     static func alive(_ pid: Int32) -> Bool {
         var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.size, mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]

@@ -139,7 +139,10 @@ public actor MCPClient {
         proc = p
         input = inPipe.fileHandleForWriting
         reset()
-        do { _ = try result(send("initialize", Self.initialize(clientName), timeout: 30)) } catch {
+        do {
+            _ = try result(send("initialize", Self.initialize(clientName), timeout: 30))
+            try write(Self.initialized)
+        } catch {
             // A server that did not initialize is stopped, so the next request starts a new one instead of using it.
             if p.isRunning { p.terminate() }
             try? input?.close()
@@ -147,7 +150,6 @@ public actor MCPClient {
             proc = nil
             throw error
         }
-        input?.write(Data((Self.initialized.dump() + "\n").utf8))
         sessions += 1
     }
 
@@ -167,8 +169,13 @@ public actor MCPClient {
             }
         }
         inbox.expect(id)
-        try input?.write(contentsOf: Data((msg.dump() + "\n").utf8))
+        try write(msg)
         return try inbox.take(label: label, method: method, timeout: timeout)
+    }
+
+    /// One line to the stdio server. A server that reads no more has stopped, whether the write or the wait for its reply notices first.
+    private func write(_ msg: JSON) throws {
+        do { try input?.write(contentsOf: Data((msg.dump() + "\n").utf8)) } catch { throw SwilError.value("\(label)'s MCP server stopped") }
     }
 
     /// Sends a JSON-RPC method and returns its result before the deadline.
