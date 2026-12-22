@@ -82,9 +82,11 @@ aliases. Prompts, text deltas, arguments, results, paths, raw errors and guardra
 ``CaptureWhy/description``, ``CaptureFinding/description`` nor ``CaptureExpectationFailed/description`` can contain them. A
 retry reason a middleware defines is exported as `custom` unless listed in ``CapturePrivacy/safeReasons``. ``CaptureLimits``
 bounds events, links and strings; past the event limit nothing more is kept, not even aliases or per-turn bookkeeping for turns
-that were not retained. Dropped and late evidence is counted, ``CaptureArtifact/evidence(turn:)`` reports it, and finding
-`CAPTURE_INCOMPLETE` flags it. A finished standalone backend run counts as evidence like a turn. A JSON Lines file announces its
-number of event lines, so a truncated file fails with ``CaptureArtifact/DecodingError/truncated(expected:found:)``. A newer format version fails to decode with
+that were not retained. Dropped evidence is counted, ``CaptureArtifact/evidence(turn:)`` reports it, and finding
+`CAPTURE_INCOMPLETE` flags it. ``CaptureSession/finalize()`` freezes the artifact, so a record that arrives later is counted in
+``CaptureSession/late`` and not in the artifact, which reports the turn that was still running as `unended`. A finished
+standalone backend run counts as evidence like a turn. A JSON Lines file announces its number of event lines, so a truncated
+file fails with ``CaptureArtifact/DecodingError/truncated(expected:found:)``. A newer format version fails to decode with
 ``CaptureArtifact/DecodingError/unsupportedFormat(found:supported:)``. Unknown kinds and relations are kept and listed in
 ``CaptureArtifact/unfamiliar``.
 

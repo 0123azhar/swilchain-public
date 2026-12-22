@@ -80,6 +80,25 @@ final class TermProcessTests: Base {
         XCTAssertEqual(kill(pid, 0), -1, "the stopped command \(pid) is still alive")
     }
 
+    // Once a command has closed its terminal there is no output left to read. The reader then waited for the command to exit, and never
+    // looked at the stop again: `term_stop` answered "stopped" and the command ran on.
+    func testStopEndsACommandThatLetGoOfItsTerminal() async throws {
+        let term = AgentTerm(root: tmp, sandbox: unsandboxed)
+        _ = await term.run("exec </dev/null >/dev/null 2>&1; echo $$ > began; exec sleep 30", wait: 0)
+        try await waitFor(Files.join(tmp, "began"))
+        let pid = try XCTUnwrap(Int32(try String(contentsOfFile: Files.join(tmp, "began"), encoding: .utf8).trimmed))
+        try await Task.sleep(for: .milliseconds(300))                         // the reader has seen the end of the output
+        let stopped = await term.stop(1)
+        XCTAssertEqual(stopped, "OK: stopped session 1")
+        if kill(pid, 0) == 0 {
+            XCTFail("the stopped command \(pid) is still alive")
+            kill(pid, SIGKILL)
+        }
+        // One that exits by itself still reports its own exit code.
+        let own = await term.run("exec </dev/null >/dev/null 2>&1; sleep 0.3; exit 7", wait: 10)
+        XCTAssertEqual(own, "FAIL: exit 7")
+    }
+
     // A script's background job starts with SIGINT ignored, and `Sh` makes the whole host ignore SIGPIPE. Commands inherited both: ctrl-c
     // did nothing, and a writer whose reader had gone reported a broken pipe.
     func testCommandsDoNotInheritSignalsTheHostIgnores() async throws {

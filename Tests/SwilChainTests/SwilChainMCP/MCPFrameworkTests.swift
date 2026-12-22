@@ -1,6 +1,6 @@
 @_spi(Internal) import SwilChainTools
 @_spi(Internal) import SwilChainHTTP
-@_spi(Internal) import SwilChainMCP
+@testable @_spi(Internal) import SwilChainMCP
 import XCTest
 
 /// fw/06-mcp: SwilChainMCP serves any ToolRegistry over JSON-RPC 2.0 (stdio lines and HTTP bodies), and MCPClient exposes an
@@ -52,6 +52,19 @@ final class MCPFrameworkTests: Base {
         XCTAssertEqual(JSON.parse(server.handleLine(#"{"jsonrpc":"2.0","id":7,"method":"ping","params":{"x":1e-05}}"#)!)?["id"], 7)
         let post = server.http(HTTPRequest(method: "POST", path: "/mcp", body: Data(#"{"jsonrpc":"2.0","id":+1,"method":"ping"}"#.utf8)))
         XCTAssertEqual(post.status, 400)
+    }
+
+    // A host that ran a command through `Sh` ignores SIGPIPE. There, a reply to a client that had gone raised an Objective-C exception
+    // nobody could catch, so the host aborted instead of returning from serve().
+    func testServingEndsWhenTheClientHasGone() throws {
+        let client = Pipe(), asked = Locked(0)
+        _ = fcntl(client.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        try client.fileHandleForReading.close()
+        MCPToolServer(name: "demo", instructions: "", registry: reg).serve(to: client.fileHandleForWriting) {
+            asked.v += 1
+            return asked.v < 3 ? #"{"jsonrpc":"2.0","id":1,"method":"ping"}"# : nil
+        }
+        XCTAssertEqual(asked.v, 1)
     }
 
     func testRemoteToolsAreToolValues() async throws {

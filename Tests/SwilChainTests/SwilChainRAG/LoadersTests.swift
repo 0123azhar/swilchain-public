@@ -2,6 +2,7 @@
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainStore
 @_spi(Internal) import SwilChainEmbed
+@_spi(Internal) import SwilChainHTTP
 @_spi(Internal) import SwilChainRAG
 import XCTest
 import os
@@ -23,6 +24,40 @@ final class LoadersTests: Base {
         XCTAssertEqual(try WebDocumentLoader(approvedDomains: { ["apple.com"] }) { url in fetched.withLock { $0.append(url) }; return Data("{}".utf8) }
             .load("https://developer.apple.com/documentation/storekit/"), .excluded("page has no readable text"))
         XCTAssertEqual(fetched.withLock { $0 }, ["https://docs.example.com/save", "https://developer.apple.com/tutorials/data/documentation/storekit.json"])
+    }
+
+    // Only the address passed in was checked against the approved domains. A redirect brought in a page from anywhere under the approved
+    // address, `file://approved.domain/…` read a file on this Mac, and an error page was indexed as the document.
+    func testOnlyAPageFromAnApprovedDomainIsLoaded() throws {
+        let asked = Locked<[String]>([]), long = String(repeating: "Write a checkpoint often. ", count: 10)
+        let listener = try HTTPServer.listen(port: 0, queue: DispatchQueue(label: "loader.domains")) { r in
+            asked.withValue { $0.append((r.headers["host"] ?? "").split(separator: ":")[0] + r.path) }
+            let port = (r.headers["host"] ?? "").split(separator: ":").last ?? ""
+            switch r.path {
+            case "/moved": return .redirect("/page")
+            case "/away": return .redirect("http://localhost:\(port)/page")
+            case "/gone": return HTTPResponse(status: 404, headers: ["Content-Type": "text/html"], body: Data("<p>\(long)</p>".utf8))
+            default: return .html("<title>Guide</title><p>\(long)</p>")
+            }
+        }
+        defer { listener.cancel() }
+        let site = "http://127.0.0.1:\(try XCTUnwrap(listener.port))", loader = WebDocumentLoader(approvedDomains: { ["127.0.0.1", "example.com"] })
+        XCTAssertEqual(try loader.load(site + "/moved"), .document(title: "Guide", text: long.trimmed))
+        XCTAssertEqual(try loader.load(site + "/away"), .excluded("localhost is not an approved domain"))
+        XCTAssertThrowsError(try loader.load(site + "/gone")) { XCTAssertEqual("\($0)", "HTTP 404 from 127.0.0.1") }
+        XCTAssertEqual(asked.v, ["127.0.0.1/moved", "127.0.0.1/page", "127.0.0.1/away", "127.0.0.1/gone"])
+        let file = Files.join(tmp, "private.html")
+        try Files.write(file, "<p>\(long)</p>")
+        XCTAssertEqual(try loader.load("file://example.com" + file), .excluded("only http(s) URLs can be fetched"))
+    }
+
+    func testABrokenPageTakesNoLongerThanAnyOther() throws {
+        let page = Data(("<p>" + String(repeating: "Hello ", count: 50) + "</p>" + String(repeating: "<", count: 60_000)).utf8), t0 = now()
+        guard case .document(_, let text) = try WebDocumentLoader(approvedDomains: { ["example.com"] }, fetch: { _ in page }).load("https://example.com/") else {
+            return XCTFail("not loaded")
+        }
+        XCTAssertLessThan(now() - t0, 3)
+        XCTAssertTrue(text.hasPrefix("Hello Hello"))
     }
 
     // A heading starts a new passage once the current one passes 200 characters and labels the passages after it; a short

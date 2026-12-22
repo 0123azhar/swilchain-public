@@ -41,6 +41,7 @@ public actor MCPClient {
     private final class Inbox: @unchecked Sendable {  // unchecked: condition protects all fields, including partial lines
         private let condition = NSCondition()  // thread-bound: pipe callbacks wake the dedicated process executor
         private var buffer = Data(), waiting: Int?, reply: JSON?, closed = false
+        var hasClosed: Bool { condition.withLock { closed } }
 
         func expect(_ id: Int) {
             condition.lock()
@@ -114,7 +115,7 @@ public actor MCPClient {
             return
         }
         if let p = proc, p.isRunning { return }
-        try? input?.close(); input = nil   // release the dead server's stdin pipe before restarting
+        stop()                             // release the dead server's stdin pipe before restarting
         let (exe, args, env) = try launch()
         let p = Process(), inPipe = Pipe(), outPipe = Pipe()
         p.executableURL = URL(fileURLWithPath: exe)
@@ -139,16 +140,22 @@ public actor MCPClient {
         proc = p
         input = inPipe.fileHandleForWriting
         reset()
-        do { _ = try result(send("initialize", Self.initialize(clientName), timeout: 30)) } catch {
-            // A server that did not initialize is stopped, so the next request starts a new one instead of using it.
-            if p.isRunning { p.terminate() }
-            try? input?.close()
-            input = nil
-            proc = nil
+        do {
+            _ = try result(send("initialize", Self.initialize(clientName), timeout: 30))
+            try write(Self.initialized)
+        } catch {
+            stop()                                                  // it did not initialize: it is not to be used
             throw error
         }
-        input?.write(Data((Self.initialized.dump() + "\n").utf8))
         sessions += 1
+    }
+
+    /// Ends the stdio server, so that the next request starts a new one.
+    private func stop() {
+        if let p = proc, p.isRunning { p.terminate() }
+        try? input?.close()
+        input = nil
+        proc = nil
     }
 
     static func initialize(_ client: String) -> JSON {
@@ -167,8 +174,19 @@ public actor MCPClient {
             }
         }
         inbox.expect(id)
-        try input?.write(contentsOf: Data((msg.dump() + "\n").utf8))
-        return try inbox.take(label: label, method: method, timeout: timeout)
+        try write(msg)
+        do { return try inbox.take(label: label, method: method, timeout: timeout) } catch {
+            if inbox.hasClosed { stop() }                           // it answers no more, even if it runs on
+            throw error
+        }
+    }
+
+    /// One line to the stdio server. A server that reads no more has stopped, even if it runs on.
+    private func write(_ msg: JSON) throws {
+        do { try input?.write(contentsOf: Data((msg.dump() + "\n").utf8)) } catch {
+            stop()
+            throw SwilError.value("\(label)'s MCP server stopped")
+        }
     }
 
     /// Sends a JSON-RPC method and returns its result before the deadline.

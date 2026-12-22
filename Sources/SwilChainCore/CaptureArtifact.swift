@@ -23,7 +23,8 @@ public struct CaptureArtifact: Codable, Sendable, Equatable {
         public var events: Int
         /// Links past ``CaptureLimits/maxLinks``.
         public var links: Int
-        /// Records that arrived after finalizing.
+        /// Records that arrived after finalizing. An artifact is frozen before any can, so `finalize()` writes 0 here and a turn
+        /// that was still running shows as unended; ``CaptureSession/late`` counts them.
         public var late: Int
         /// Dropped events of work outside any turn (a backend run with no agent).
         public var noTurn: Int

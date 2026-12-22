@@ -44,12 +44,13 @@ public enum TextExtract: Sendable {
         let blockTags: Set<String> = ["p", "li", "div", "tr", "br", "section"]
         var out = "", title = "", skip = 0, inTitle = false
         var i = html.startIndex
+        let lastEnd = html.lastIndex(of: ">") ?? i                    // no tag ends after it: do not search for one from every `<`
         func unescape(_ s: String) -> String {
             s.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&quot;", with: "\"")
                 .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&amp;", with: "&")
         }
         while i < html.endIndex {
-            if html[i] == "<", let close = html[i...].firstIndex(of: ">") {
+            if html[i] == "<", i < lastEnd, let close = html[i...].firstIndex(of: ">") {
                 let inner = html[html.index(after: i)..<close]
                 let end = inner.hasPrefix("/")
                 let tag = String(inner.drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }).lowercased()
@@ -102,23 +103,41 @@ public struct WebDocumentLoader: Sendable {
 
     /// Checks domains at load time and optionally uses a custom fetch operation.
     ///
-    /// The built-in downloader sends `userAgent` as the `User-Agent` header (default `swilchain-rag/0.1`). A custom `fetch`
-    /// replaces that downloader, so it sends its own headers and `userAgent` is not used.
+    /// The built-in downloader sends `userAgent` as the `User-Agent` header (default `swilchain-rag/0.1`), follows a redirect only
+    /// to an approved domain, and reads at most 2 MB within 30 seconds. A custom `fetch` replaces that downloader, so it sends its
+    /// own headers, decides about redirects itself, and `userAgent` is not used.
     public init(approvedDomains: @escaping @Sendable () -> [String], userAgent: String = "swilchain-rag/0.1",
                 fetch: (@Sendable (String) throws -> Data)? = nil) {
         self.approvedDomains = approvedDomains
-        self.fetch = fetch ?? { try Http.request($0, headers: ["User-Agent": userAgent]).data }
+        self.fetch = fetch ?? { url in
+            let (status, data) = try Http.page(url, headers: ["User-Agent": userAgent], timeout: 30, limit: Self.maxPage) {
+                try Self.check($0, approvedDomains())
+            }
+            guard (200..<300).contains(status) else { throw SwilError.transport("HTTP \(status) from \(URL(string: url)?.host ?? "")") }
+            return data
+        }
+    }
+
+    private static let maxPage = 2_000_000
+    private struct Excluded: Error { let reason: String }
+    private static func check(_ url: URL?, _ approved: [String]) throws {
+        let host = url?.host ?? ""
+        guard approved.contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { throw Excluded(reason: "\(host) is not an approved domain") }
+        guard ["http", "https"].contains(url?.scheme?.lowercased()) else { throw Excluded(reason: "only http(s) URLs can be fetched") }
     }
 
     /// The page's title (the URL when it has none) and normalised text, or why it was skipped.
     public func load(_ url: String) throws -> Page {
-        let host = URL(string: url)?.host ?? ""
-        guard approvedDomains().contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return .excluded("\(host) is not an approved domain") }
+        do { return try document(url) } catch let excluded as Excluded { return .excluded(excluded.reason) }
+    }
+
+    private func document(_ url: String) throws -> Page {
+        try Self.check(URL(string: url), approvedDomains())
         var target = url
         if let m = Rx("^https://developer\\.apple\\.com/documentation/(.+?)/?$").first(url) {
             target = "https://developer.apple.com/tutorials/data/documentation/\(m[1]).json"
         }
-        let raw = String(decoding: try fetch(target).prefix(2_000_000), as: UTF8.self)
+        let raw = String(decoding: try fetch(target).prefix(Self.maxPage), as: UTF8.self)
         var title = url, text = ""
         if target.hasSuffix(".json") {
             guard let doc = JSON.parse(raw) else { return .excluded("page has no readable text") }
