@@ -21,6 +21,24 @@ final class ShTests: Base {
         XCTAssertEqual(Sh.run(["/bin/cat"], input: "hello").out, "hello")
     }
 
+    // Process decomposed the arguments of every command: a search for "größe" looked for other bytes, and a prompt was not what was written.
+    // Compared as bytes, because Swift calls both forms equal.
+    func testArgumentsReachTheProgramByteByByte() {
+        let hard = ["größe", "が한국 é", "it's \"quoted\" \\n $HOME `id` $(id) !! * ? ~", "line 1\nline 2\ttab\r", "", "o\u{308} in two parts",
+                    "q\u{307}\u{323} marks in this order", "Привет ёж", "👩‍👩‍👧 🇩🇪", "-n", "\\303\\266", "ö'\\"]
+        let r = Sh.run(["/usr/bin/printf", "[%s]"] + hard)
+        XCTAssertEqual(Array(r.out.utf8), Array(hard.map { "[\($0)]" }.joined().utf8), r.out)
+        guard let p = LineProc(["/bin/echo", "größe"]) else { return XCTFail("echo did not start") }
+        guard case .line(let said) = p.next(timeout: 5) else { return XCTFail("echo said nothing") }
+        XCTAssertEqual(Array(said.utf8), Array("größe".utf8))
+        XCTAssertEqual(p.wait(timeout: 5), 0)
+        // Still the program itself: its own process, exit status and error text.
+        XCTAssertEqual(Sh.run(["/bin/sh", "-c", "exit $1", "größe", "3"]).code, 3)
+        XCTAssertEqual(Sh.run([Files.join(tmp, "missing-ö"), "é"]).code, 127)
+        // An argument whose escapes would not fit on a command line still starts.
+        XCTAssertEqual(Sh.run(["/bin/echo", String(repeating: "ö", count: 110_000)]).out.count, 110_001)
+    }
+
     func testLargeOutputOnBothPipesIsFullyDrained() {
         // 4 MB on each stream at once: a reader that waits for exit first would deadlock on a full pipe.
         let r = Sh.run(["/bin/sh", "-c", "head -c 4194304 /dev/zero | tr '\\0' a; head -c 4194304 /dev/zero | tr '\\0' b >&2"], timeout: 60)

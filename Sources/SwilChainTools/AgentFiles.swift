@@ -60,7 +60,17 @@ public enum AgentFiles: Sendable {
         try edit(full, rel, [(old, new, all)])
     }
 
-    @_spi(Internal) public static func isRepo(_ root: String) -> Bool { Files.exists(Files.join(root, ".git")) }
+    /// Whether git can tell which files under `root` to leave out: the folder is a repository, or lies in one that does not ignore the
+    /// whole folder.
+    @_spi(Internal) public static func isRepo(_ root: String) -> Bool {
+        var dir = root
+        while !Files.exists(Files.join(dir, ".git")) {
+            let parent = (dir as NSString).deletingLastPathComponent
+            if parent == dir || parent.isEmpty { return false }
+            dir = parent
+        }
+        return dir == root || Sh.run(["git", "-C", root, "check-ignore", "-q", "."], timeout: 10).code == 1
+    }
 
     /// Files under `rel` (git-ignored ones left out), optionally filtered by a glob (`*.swift`, `App/**/*View.swift`).
     @_spi(Internal) public static func list(_ root: String, _ rel: String, glob: String = "", limit: Int = 200) -> String {
@@ -98,7 +108,8 @@ public enum AgentFiles: Sendable {
         if pattern.isEmpty { return "FAIL: empty pattern" }
         var r: ShResult
         if isRepo(root) {
-            var args = ["git", "-C", root, "grep", "-n", "-I", "--untracked", "-E"] + (ignoreCase ? ["-i"] : []) + ["-e", pattern, "--"]
+            // git quotes a path with letters outside ASCII unless told otherwise, and no file tool takes such a path back.
+            var args = ["git", "-C", root, "-c", "core.quotePath=false", "grep", "-n", "-I", "--untracked", "-E"] + (ignoreCase ? ["-i"] : []) + ["-e", pattern, "--"]
             args.append(glob.isEmpty ? rel : ":(glob)" + (rel == "." ? "" : rel + "/") + (glob.contains("/") ? glob : "**/" + glob))
             r = Sh.run(args, timeout: 60)
         } else {

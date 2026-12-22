@@ -183,8 +183,19 @@ public struct Rx: Sendable {
 
     @_spi(Internal) public static func size(_ path: String) -> Int { ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.intValue ?? 0 }
 
-    /// Symlink-resolved absolute path (the same form for existing and not-yet-existing children of a resolved root).
-    @_spi(Internal) public static func resolve(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path }
+    /// Symlink-resolved absolute path, in the same form whether or not its last parts exist yet. Foundation alone resolves no link
+    /// at all on the way to something missing, so a new file behind a link would seem to lie beside that link.
+    @_spi(Internal) public static func resolve(_ path: String) -> String { resolve(path, links: 32) }
+
+    private static func resolve(_ path: String, links: Int) -> String {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        if url.path == "/" || exists(url.path) { return url.resolvingSymlinksInPath().path }
+        let folder = resolve(url.deletingLastPathComponent().path, links: links)
+        if links > 0, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) {   // a link whose target is missing
+            return resolve(target.hasPrefix("/") ? target : join(folder, target), links: links - 1)
+        }
+        return join(folder, url.lastPathComponent)
+    }
 
     /// Append with owner-only permissions (the outbox holds approval codes).
     @_spi(Internal) public static func appendPrivate(_ path: String, _ text: String) throws {
@@ -235,18 +246,58 @@ public struct Rx: Sendable {
         _ = once
         guard let first = args.first, let exe = which(first) ?? (first.contains("/") ? first : nil) else { return nil }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = Array(args.dropFirst())
+        command(p, exe, Array(args.dropFirst()))
         if let cwd = cwd, !cwd.isEmpty { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
         if let env = env { p.environment = env }
         return p
+    }
+
+    /// Makes `p` run the program at `exe` with these arguments byte by byte. `Process` decomposes them: "ö" arrives as "o" and a
+    /// combining mark, a Korean syllable as its letters, so a search for them finds nothing and a prompt is not what was written.
+    /// Arguments that this would change go to a shell as escapes, and the shell then becomes the program.
+    @_spi(Internal) public static func command(_ p: Process, _ exe: String, _ args: [String]) {
+        let url = URL(fileURLWithPath: exe)
+        p.executableURL = url
+        p.arguments = args
+        // The escapes must not push a long prompt past the size limit of a command line (1 MB with the environment).
+        guard let script = script([url.path] + args), script.utf8.count < 800_000, Files.executable(url.path) else { return }
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-p", "-c", script]
+    }
+
+    /// The shell script that becomes this command; nil when `Process` changes none of it.
+    private static func script(_ command: [String]) -> String? {
+        var known: [Unicode.Scalar: Bool] = [:]
+        func changes(_ u: Unicode.Scalar) -> Bool {
+            if u.isASCII { return false }
+            if let k = known[u] { return k }
+            let s = String(u), mark = u.properties.canonicalCombiningClass != .notReordered
+            let k = mark || !s.decomposedStringWithCanonicalMapping.unicodeScalars.elementsEqual(s.unicodeScalars)
+            known[u] = k
+            return k
+        }
+        guard command.contains(where: { $0.unicodeScalars.contains(where: changes) }) else { return nil }
+        var script = "exec"
+        for argument in command {
+            script += " $'"
+            for u in argument.unicodeScalars {
+                if changes(u) {
+                    for byte in String(u).utf8 { script += "\\" + String(byte, radix: 8) }
+                } else {
+                    if u == "'" || u == "\\" { script += "\\" }
+                    script.unicodeScalars.append(u)
+                }
+            }
+            script += "'"
+        }
+        return script
     }
 
     @_spi(Internal) public final class CancellationToken: Sendable {
         private let value = OSAllocatedUnfairLock(initialState: false)
         @_spi(Internal) public init() {}
         @_spi(Internal) public func cancel() { value.withLock { $0 = true } }
-        var isCancelled: Bool { value.withLock { $0 } }
+        @_spi(Internal) public var isCancelled: Bool { value.withLock { $0 } }
     }
 
     /// Run to completion. A missing binary is exit code 127, a timeout 124. Cancelling `cancellation` kills the process tree
@@ -347,23 +398,25 @@ public struct Rx: Sendable {
         return (ShResult(code: code, out: all, err: ""), stalled)
     }
 
-    /// SIGKILL a process and all its descendants (children first found, then killed together).
-    static func killTree(_ pid: Int32) {
+    /// Signal a process and all its descendants. They are found first, because a child of an ended process has another parent, and
+    /// signalled parents first: a shell whose child ends before it does goes on with its next command.
+    static func killTree(_ pid: Int32, _ signal: Int32 = SIGKILL) {
         var all = [pid], i = 0
         while i < all.count {
-            let ps = Process(), o = Pipe()
-            ps.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-            ps.arguments = ["-P", String(all[i])]
-            ps.standardOutput = o
-            ps.standardError = FileHandle.nullDevice
-            if (try? ps.run()) != nil {
-                ps.waitUntilExit()
-                all += String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").compactMap { Int32($0) }
-                try? o.fileHandleForReading.close()
-            }
+            let found = children(all[i]).filter { !all.contains($0) }
+            all += found
             i += 1
         }
-        for p in all { kill(p, SIGKILL) }
+        for p in all { kill(p, signal) }
+    }
+
+    /// The processes that this process started and that still run.
+    private static func children(_ pid: Int32) -> [Int32] {
+        let kind = UInt32(PROC_PPID_ONLY), size = MemoryLayout<pid_t>.size, room = proc_listpids(kind, UInt32(pid), nil, 0)
+        guard room > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: Int(room) / size)
+        let used = proc_listpids(kind, UInt32(pid), &pids, room)
+        return pids.prefix(max(0, Int(used)) / size).filter { $0 > 0 }
     }
 
     /// Start a process that outlives this one; its output is discarded.
@@ -458,19 +511,17 @@ public struct Rx: Sendable {
 
     @_spi(Internal) public func closeInput() { try? inPipe.fileHandleForWriting.close() }
 
-    /// SIGTERM to the process and its direct children.
+    /// SIGTERM to the process and all its descendants.
     @_spi(Internal) public func terminate() {
-        guard p.isRunning else { return }
-        Sh.run(["/usr/bin/pkill", "-TERM", "-P", String(pid)], timeout: 5)
-        p.terminate()
+        if p.isRunning { Sh.killTree(pid, SIGTERM) }
     }
 
-    /// Wait for exit; kill after `timeout`. Returns the exit code (-9 when killed).
+    /// Wait for exit; kill the process and its descendants after `timeout`. Returns the exit code (-9 when killed).
     @_spi(Internal) public func wait(timeout: Double) -> Int32 {
         let end = Date().addingTimeInterval(timeout)
         while p.isRunning, Date() < end { usleep(50_000) }
         if p.isRunning {
-            kill(pid, SIGKILL)
+            Sh.killTree(pid)
             p.waitUntilExit()
             return -9
         }

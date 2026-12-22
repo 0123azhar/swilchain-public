@@ -31,6 +31,47 @@ final class ToolsFrameworkTests: Base {
         XCTAssertTrue(Glob.rx("App/**/*View.swift").test("App/A/B/MainView.swift"))
     }
 
+    // A path that a search or a list gives can be read. A folder inside a repository leaves out what git ignores, as a repository does; one
+    // that git ignores as a whole still shows its files.
+    func testFilesAreFoundUnderTheirNamesInAnyFolderOfARepository() throws {
+        let repo = Files.join(tmp, "repo")
+        XCTAssertEqual(Sh.run(["git", "init", "-q", repo]).code, 0)
+        try Files.write(Files.join(repo, ".gitignore"), "build/\n*.log\n")
+        for folder in ["", "packages/app", "build/copy"] {
+            let root = Files.join(repo, folder)
+            try Files.write(Files.join(root, "Übersicht.swift"), "let größe = 1\n")
+            try Files.write(Files.join(root, "debug.log"), "größe\n")
+        }
+        func answers(_ folder: String) throws -> [String] {
+            let reg = ToolRegistry(AgentFiles.tools(Workspace(root: Files.join(repo, folder)))), glob: JSON = ["pattern": "größe", "glob": "*.swift"]
+            return [try reg.invoke("file_list", ["path": ""]), try reg.invoke("file_search", glob), try reg.invoke("file_read", ["path": "Übersicht.swift"])]
+        }
+        let app = try answers("packages/app"), copy = try answers("build/copy"), found = "OK: 1 matches in 1 files\nÜbersicht.swift:1:let größe = 1"
+        XCTAssertEqual(app, ["OK: 1 files\nÜbersicht.swift", found, "OK: Übersicht.swift lines 1-1 of 1\n1\tlet größe = 1"])
+        XCTAssertEqual(copy[0], "OK: 2 files\ndebug.log\nÜbersicht.swift")
+        XCTAssertEqual(copy[1].replacingOccurrences(of: "./", with: ""), found)
+        XCTAssertEqual(try answers("")[1], "OK: 2 matches in 2 files\npackages/app/Übersicht.swift:1:let größe = 1\nÜbersicht.swift:1:let größe = 1")
+    }
+
+    // The check took a new file behind a link for a file beside the link, and the write followed it: out of the folder, or into .git.
+    func testALinkLeadsNoToolOutOfTheWorkspace() throws {
+        let root = Files.join(tmp, "app"), outside = Files.join(tmp, "outside"), hooks = Files.join(root, ".git/hooks")
+        for d in [Files.join(root, "docs/deep"), hooks, outside] { try Files.mkdir(d) }
+        for (link, target) in [("out", outside), ("soon.md", "../../outside/soon.md"), ("hooks", "../.git/hooks"), ("in", "deep")] {
+            try FileManager.default.createSymbolicLink(atPath: Files.join(root, "docs", link), withDestinationPath: target)
+        }
+        let asked = Locked<[String]>([])
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: root) { asked.v.append($0) }))
+        for (path, why) in [("docs/out/new.md", "path escapes the repository"), ("docs/out/a/b/new.md", "path escapes the repository"),
+                            ("docs/soon.md", "path escapes the repository"), ("docs/hooks/new", "git internals are off limits")] {
+            XCTAssertThrowsError(try reg.invoke("file_write", ["path": J(path), "content": "x"]), path) { XCTAssertEqual("\($0)", why, path) }
+        }
+        XCTAssertEqual([Files.ls(outside), Files.ls(hooks), asked.v], [[], [], []])
+        // a link within the folder works, and the write scope is asked about the real place
+        XCTAssertEqual(try reg.invoke("file_write", ["path": "docs/in/a/new.md", "content": "x"]), "OK: created docs/deep/a/new.md (1 lines)")
+        XCTAssertEqual(asked.v, ["docs/deep/a/new.md"])
+    }
+
     // offset near Int.max overflowed `from + n - 1` and trapped, killing the role MCP server.
     func testReadHugeOffsetIsAnErrorNotACrash() throws {
         let f = Files.join(tmp, "a.txt")
