@@ -154,7 +154,7 @@ struct FoundationModelsTurn {
         m.content.compactMap { part -> String? in
             switch part {
             case .text(let t): return t
-            case .json(let j): return j.dump()
+            case .json(let j): return j.readable()
             case .image: return nil
             }
         }.joined(separator: "\n")

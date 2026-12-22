@@ -11,7 +11,7 @@ public struct AgentInput: Sendable {
     public var thread: String
     /// Optional structured input accompanying the text.
     public var data: JSON? = nil
-    /// Whether to begin with a fresh conversation context.
+    /// Whether the conversation starts over with this turn. Later turns of the thread continue from here.
     public var fresh = false
 
     /// Builds a turn for the given conversation.
@@ -40,6 +40,15 @@ public struct AgentOutput: Sendable {
         self.data = data
         self.sessionId = sessionId
         self.engine = engine
+    }
+}
+
+extension AgentOutput {
+    /// The reply as another agent reads it. An answer that the provider cut off (`ToolAgent` says so in `data`) ends in a line that
+    /// says so.
+    @_spi(Internal) public var passedOn: String {
+        guard let data, data["steps"].optInt != nil, let why = data["stopped"].str else { return text }
+        return text + "\n... cut off here (\(why)): the answer is not complete"
     }
 }
 

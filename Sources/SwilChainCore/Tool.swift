@@ -72,15 +72,20 @@ public protocol Tool: Sendable {
     var inputSchema: JSONSchema { get }
     /// Behavioral annotations for clients deciding how to invoke the tool.
     var hints: ToolHints { get }
-    /// Sentinel text: first line "OK: …" or "FAIL: …", at most 20 lines. Throws only for unusable arguments.
+    /// Sentinel text: first line "OK: …" or "FAIL: …". What a tool reports itself stays within 20 lines. Text that it passes on, such as
+    /// a server's or another agent's answer, comes whole, and the calling agent cuts it to its own limit. Throws only for unusable
+    /// arguments.
     func call(_ args: JSON) async throws -> String
 }
 
 /// A tool that also supports calls from a synchronous dispatcher.
 public protocol SyncTool: Tool {
-    /// Sentinel text: first line "OK: …" or "FAIL: …", at most 20 lines. Throws only for unusable arguments.
+    /// The sentinel text of ``Tool/call(_:)``, on the calling thread. Throws only for unusable arguments.
     func call(_ args: JSON) throws -> String
 }
+
+/// A tool whose work is another agent's turn. A capture that holds no turn of that agent reports an opaque boundary.
+@_spi(Internal) public protocol DelegatingTool: Tool {}
 
 /// A synchronous closure exposed as an agent tool.
 public struct FunctionTool: SyncTool {
@@ -161,6 +166,9 @@ public enum ToolDispatch: Sendable {
         }
         return lines.joined(separator: "\n")
     }
+
+    /// Sentinel output for text that somebody else wrote (a server, another agent): "OK: head", then all of it.
+    @_spi(Internal) public static func answer(_ head: String, _ text: String) -> String { "OK: \(head)" + (text.isEmpty ? "" : "\n" + text) }
 
     /// Tool arguments as an audit row keeps them: each one over `cap` bytes (as JSON) cut there, ending in a marker with
     /// its original size. Redacted before the cut, so a cut never leaves part of a secret that redaction would not recognise.

@@ -41,13 +41,16 @@ struct ConceptEmbedder: Embedder {
     }
 }
 
-/// Replays scripted assistant replies in order (the last one repeats) and records each request. `stream` sends a reply's text
-/// word by word before its completion.
+/// Replays scripted assistant replies in order (the last one repeats) and records each request. `stops` says why the first replies
+/// ended, where that is not the usual reason. `stream` sends a reply's text word by word before its completion.
 struct ScriptedLLM: LLM {
     let id = "test:scripted"
-    let replies: [Message]
+    let replies: [Message], stops: [StopReason]
     let requests = Locked<[CompletionRequest]>([])
-    init(_ replies: [Message]) { self.replies = replies }
+    init(_ replies: [Message], stops: [StopReason] = []) {
+        self.replies = replies
+        self.stops = stops
+    }
 
     /// A reply in text.
     static func say(_ text: String) -> Message { Message(role: .assistant, content: [.text(text)]) }
@@ -60,7 +63,8 @@ struct ScriptedLLM: LLM {
         var n = 0
         requests.withValue { n = $0.count; $0.append(request) }
         let m = replies[min(n, replies.count - 1)]
-        return Completion(message: m, stopReason: m.toolCalls.isEmpty ? .endTurn : .toolUse, usage: Usage(input: 1, output: 1), model: id)
+        let stop = stops.indices.contains(n) ? stops[n] : m.toolCalls.isEmpty ? .endTurn : .toolUse
+        return Completion(message: m, stopReason: stop, usage: Usage(input: 1, output: 1), model: id)
     }
 
     func stream(_ request: CompletionRequest) -> AsyncThrowingStream<CompletionEvent, Error> {

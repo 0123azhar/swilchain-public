@@ -27,6 +27,9 @@ final class GuardrailTests: XCTestCase {
         let withheld = try await Guardrails.toolResult([noShout], call, "OK: done!", context: context)
         XCTAssertEqual(withheld, "FAIL: guardrail no-shout withheld the answer of rm: shouting in t")
         XCTAssertEqual(GuardrailCheck.toolCall(call).text, #"{"path":"/"}"#)
+        let letter = ToolCall(id: "2", name: "send", arguments: ["to": "Jürgen 東京 🌍", "text": "a\n\"b\"\u{2028}"])
+        XCTAssertEqual(GuardrailCheck.toolCall(letter).text, #"{"text":"a\n\"b\"\u2028","to":"Jürgen 東京 🌍"}"#)   // a rule finds the name
+        XCTAssertEqual(JSON.parse(GuardrailCheck.toolCall(letter).text), letter.arguments)
     }
 
     func testRedactingGuardrailRewritesSecretsInItsStagesOnly() async throws {
