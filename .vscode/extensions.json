@@ -1,0 +1,8 @@
+{
+	"recommendations": [
+		"swiftlang.swift-vscode",              // build, Testing view, debugger, code intelligence
+		"github.vscode-github-actions",        // CI runs, and checks for the workflow files
+		"github.vscode-pull-request-github",   // review and merge pull requests
+		"pomdtr.excalidraw-editor"             // docs/architecture/*.excalidraw
+	]
+}

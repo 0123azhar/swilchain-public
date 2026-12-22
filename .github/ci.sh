@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SwilChain's CI checks, runnable on a Mac from the package root: `.github/ci.sh <check> [arguments]`.
 # Each check prints one OK/FAIL line and at most 20 more, and exits non-zero on FAIL. Full logs stay in $CI_LOGS
-# (default .build/ci). On GitHub Actions a check also adds annotations, a step summary and its full log in a folded group.
+# (default .build/ci). A failure with a location prints as `file:line: error: …`, which terminals and editors link. On GitHub
+# Actions a check also adds annotations, a step summary and its full log in a folded group.
 #
 #   toolchain                           record the OS, Xcode, Swift and SDK versions
 #   test [swift test arguments]         run XCTest; name each failed test with its first assertion, or the test that crashed;
@@ -93,7 +94,7 @@ report() {
         grep '^F' <<< "$records" | while IFS=$'\t' read -r _ t detail; do
             local loc=${detail%%|*} msg=${detail#*|} file line
             file=$(rel "${loc%:*}"); line=${loc##*:}; [ "$file" = "$line" ] && { file=""; line=""; }
-            lines=$((lines + 1)); [ $lines -le 18 ] && echo "  $t  ${file:+$file:$line  }${msg:0:160}"
+            lines=$((lines + 1)); [ $lines -le 18 ] && echo "  ${file:+$file:$line: error: }$t: ${msg:0:160}"
             annotate error "$t" "$msg" "$file" "$line"
             echo "| \`$t\` | ${file:+$file:$line} | ${msg//|/\\|} |" | say_summary
         done

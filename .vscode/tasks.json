@@ -1,0 +1,80 @@
+{
+	// The checks CI runs, from Terminal > Run Task (build: ⇧⌘B). Each failure is one `file:line: error: …` line, which the
+	// Problems panel lists. ci.sh runs the same way in a terminal and on GitHub.
+	"version": "2.0.0",
+	"inputs": [
+		{
+			"id": "filter",
+			"type": "promptString",
+			"description": "Tests to repeat, as a regular expression",
+			"default": "AgentStreamTests|Capture[A-Za-z]+Tests"
+		}
+	],
+	"tasks": [
+		{
+			"label": "Build with warnings as errors",
+			"type": "process",
+			"command": "swift",
+			"args": ["build", "--build-tests", "-Xswiftc", "-warnings-as-errors"],
+			"group": { "kind": "build", "isDefault": true },
+			"problemMatcher": "$swiftc"
+		},
+		{
+			"label": "Test",
+			"type": "process",
+			"command": "${workspaceFolder}/.github/ci.sh",
+			"args": ["test"],
+			"group": { "kind": "test", "isDefault": true },
+			"problemMatcher": { "base": "$swiftc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+		},
+		{
+			"label": "Test a client with plain imports",
+			"type": "process",
+			"command": "${workspaceFolder}/.github/ci.sh",
+			"args": ["smoke"],
+			"group": "test",
+			"problemMatcher": { "base": "$swiftc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+		},
+		{
+			"label": "Build the documentation",
+			"type": "process",
+			"command": "${workspaceFolder}/.github/ci.sh",
+			"args": ["docc"],
+			"group": "build",
+			"problemMatcher": { "base": "$swiftc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+		},
+		{
+			"label": "Compare the public API with the latest release",
+			"type": "process",
+			"command": "${workspaceFolder}/.github/ci.sh",
+			"args": ["api"],
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
+			"label": "Check everything before a pull request",
+			"detail": "The five tasks above, one after the other",
+			"dependsOn": ["Build with warnings as errors", "Test", "Test a client with plain imports", "Build the documentation", "Compare the public API with the latest release"],
+			"dependsOrder": "sequence",
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
+			"label": "Repeat tests that may be flaky",
+			"detail": "Up to 100 runs in 2 minutes, stopping at the first failure",
+			"type": "process",
+			"command": "${workspaceFolder}/.github/ci.sh",
+			"args": ["repeat", "100", "120", "${input:filter}"],
+			"group": "test",
+			"problemMatcher": { "base": "$swiftc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+		},
+		{
+			"label": "Measure line coverage per product",
+			"type": "process",
+			"command": "${workspaceFolder}/.github/ci.sh",
+			"args": ["coverage"],
+			"group": "test",
+			"problemMatcher": { "base": "$swiftc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+		}
+	]
+}
