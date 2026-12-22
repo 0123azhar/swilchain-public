@@ -20,7 +20,8 @@ public struct RankedPassage: Sendable, Equatable {
 
 /// Ranks passage identifiers before document materialization.
 public protocol PassageRanker: Sendable {
-    /// Best passages first, at most `limit`, inside the query's scopes and kinds.
+    /// Best passages first, at most `limit`, inside the query's scopes and kinds. Passages of stale or expired documents are left
+    /// out unless the query includes them, so they cannot use up the limit.
     func rank(_ q: RetrievalQuery, limit: Int) throws -> [RankedPassage]
 }
 
@@ -81,9 +82,14 @@ public struct PassageStore: Sendable {
     }
 
     static func marks(_ n: [String]) -> String { n.map { _ in "?" }.joined(separator: ",") }
+
+    /// A condition on `rag_docs` that holds for documents that are neither stale nor expired; its one argument is the time.
+    static let current = "COALESCE(stale,0)=0 AND (COALESCE(expires,0)=0 OR expires>=?)"
 }
 
-/// FTS5 BM25 ranking over the query's words (two or more characters, stop words dropped, at most 24, any may match).
+/// FTS5 BM25 ranking over the query's words (two or more letters or digits of any script, stop words dropped, at most 24, any may
+/// match). Text written without spaces, such as Japanese or Thai, is found only by a whole run of it, so add an
+/// ``EmbeddingRetriever`` for it.
 public struct FTS5KeywordRetriever: PassageRanker, SyncRetriever {
     @_spi(Internal) public static let stopWords = Set("a an and are as at be by for from how in is it of on or that the this to was what when where which who why with do does"
         .split(separator: " ").map(String.init))
@@ -93,12 +99,16 @@ public struct FTS5KeywordRetriever: PassageRanker, SyncRetriever {
     public init(store: PassageStore) { self.store = store }
 
     public func rank(_ q: RetrievalQuery, limit: Int) throws -> [RankedPassage] {
-        let terms = Rx("[A-Za-z0-9_]{2,}").all(q.text).map { $0[0] }.filter { !Self.stopWords.contains($0.lowercased()) }.prefix(24)
+        let terms = Rx("[\\p{L}\\p{M}\\p{N}_]{2,}").all(q.text).map { $0[0] }.filter { !Self.stopWords.contains($0.lowercased()) }.prefix(24)
         guard !terms.isEmpty else { return [] }
-        let sql = "SELECT rowid id, bm25(rag_fts) AS score FROM rag_fts WHERE rag_fts MATCH ? AND scope IN (\(PassageStore.marks(q.scopes)))"
-            + (q.kinds.isEmpty ? "" : " AND kind IN (\(PassageStore.marks(q.kinds)))") + " ORDER BY score LIMIT ?"
-        return try store.db.q(sql, args: [terms.map { "\"\($0)\"" }.joined(separator: " OR ")] + q.scopes + q.kinds + [limit])
-            .map { RankedPassage(passage: $0["id"].int, score: -$0["score"].dbl) }
+        var sql = "SELECT rowid id, bm25(rag_fts) AS score FROM rag_fts WHERE rag_fts MATCH ? AND scope IN (\(PassageStore.marks(q.scopes)))"
+            + (q.kinds.isEmpty ? "" : " AND kind IN (\(PassageStore.marks(q.kinds)))")
+        var args: [JSONable?] = [terms.map { "\"\($0)\"" }.joined(separator: " OR ")] + q.scopes + q.kinds
+        if !q.includeStale {
+            sql += " AND doc_id IN (SELECT id FROM rag_docs WHERE \(PassageStore.current))"
+            args.append(now())
+        }
+        return try store.db.q(sql + " ORDER BY score LIMIT ?", args: args + [limit]).map { RankedPassage(passage: $0["id"].int, score: -$0["score"].dbl) }
     }
 
     /// Hits scored by BM25.
@@ -127,10 +137,15 @@ public struct EmbeddingRetriever: PassageRanker, SyncRetriever {
     func rank(_ q: RetrievalQuery, limit: Int, with e: any Embedder) throws -> [RankedPassage] {
         guard let qv = e.embed(q.text, query: true) else { return [] }
         let floor = Float(minSimilarity())
-        let sql = "SELECT v.chunk, v.vec FROM rag_vec v JOIN rag_docs d ON d.id=v.doc_id WHERE v.model=? AND d.scope IN (\(PassageStore.marks(q.scopes)))"
+        var sql = "SELECT v.chunk, v.vec FROM rag_vec v JOIN rag_docs d ON d.id=v.doc_id WHERE v.model=? AND d.scope IN (\(PassageStore.marks(q.scopes)))"
             + (q.kinds.isEmpty ? "" : " AND d.kind IN (\(PassageStore.marks(q.kinds)))")
+        var args: [JSONable?] = [e.id] + q.scopes + q.kinds
+        if !q.includeStale {
+            sql += " AND " + PassageStore.current
+            args.append(now())
+        }
         var out: [RankedPassage] = []
-        try store.db.blobScan(sql, [e.id] + q.scopes + q.kinds) { chunk, bytes in
+        try store.db.blobScan(sql, args) { chunk, bytes in
             if let sim = VectorMath.dot(qv, bytes), sim >= floor { out.append(RankedPassage(passage: chunk, score: Double(sim))) }
         }
         return Array(out.sorted { $0.score > $1.score }.prefix(limit))
