@@ -67,14 +67,31 @@ final class ToolsFrameworkTests: Base {
             return .html("private")
         }
         defer { listener.cancel() }
-        let port = try XCTUnwrap(listener.port), web = WebTools(fetch: { try WebTools.httpFetch($0) })      // wrapped, as a host may do
-        for host in ["127.0.0.1", "0x7f.1", "0x7f.0.0.1", "127.0.0.0x1", "localhost.", "[::ffff:127.0.0.1]", "１２７.0.0.1"] {
-            XCTAssertThrowsError(try web.fetch("http://\(host):\(port)/"), host) {
-                XCTAssertEqual("\($0)", "local and private addresses are off limits", host)
+        let port = try XCTUnwrap(listener.port), search = { @Sendable in "http://127.0.0.1:\(port)/?q=" }
+        let wrapped = WebTools(fetch: { try WebTools.httpFetch($0) }, searchURL: search)
+        let onAnotherThread = WebTools(fetch: { url in                                      // a host's rate limiter, for example
+            let page = Locked<Result<(status: Int, data: Data), any Error>?>(nil), done = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async { page.v = Result { try WebTools.httpFetch(url) }; done.signal() }
+            done.wait()
+            return try page.v!.get()
+        }, searchURL: search)
+        for (i, web) in [WebTools(searchURL: search), wrapped, onAnotherThread].enumerated() {
+            for host in ["127.0.0.1", "0x7f.1", "0x7f.0.0.1", "127.0.0.0x1", "localhost.", "[::ffff:127.0.0.1]", "１２７.0.0.1"] {
+                XCTAssertThrowsError(try web.fetch("http://\(host):\(port)/"), "\(i) \(host)") {
+                    XCTAssertEqual("\($0)", "local and private addresses are off limits", "\(i) \(host)")
+                }
             }
         }
         XCTAssertEqual(hits.v, 0)
-        XCTAssertEqual(try WebTools.httpFetch("http://127.0.0.1:\(port)/").status, 200)        // the caller's own request is not restricted
+        XCTAssertThrowsError(try WebTools.httpFetch("http://0x7f.1:\(port)/"))
+        XCTAssertEqual(hits.v, 0)
+        // What the host itself asks for may be local: its search endpoint, and an address that it writes as one.
+        for web in [WebTools(searchURL: search), wrapped, onAnotherThread] {
+            XCTAssertEqual(try web.search("swift"), "FAIL: no results (the search page may have changed or blocked the request)")
+        }
+        XCTAssertTrue(try WebTools(searchURL: { "http://0x7f.1:\(port)/?q=" }).search("swift").hasPrefix("FAIL: no results"))
+        XCTAssertEqual(try WebTools.httpFetch("http://127.0.0.1:\(port)/").status, 200)
+        XCTAssertEqual(hits.v, 5)
     }
 
     func testLocalAddressRanges() throws {

@@ -13,8 +13,9 @@ public final class WebTools: Sendable {
 
     /// The built-in downloader (a GET with a browser-like Accept header and a 25-second timeout) sending `userAgent`.
     ///
-    /// For ``fetch(_:offset:max:)`` it reads at most 3 MB, within those 25 seconds, and refuses local and private addresses, also
-    /// when a name resolves to one or a redirect leads there.
+    /// It refuses a public address that leads to a local or private one, by its name or by a redirect. ``fetch(_:offset:max:)``
+    /// refuses local addresses however they are written and reads at most 3 MB. ``search(_:k:)`` may use a local endpoint, because
+    /// the host chose it.
     ///
     /// ```swift
     /// let web = WebTools(fetch: WebTools.httpFetch(userAgent: "MyAgent/2.1 (+https://example.com/bot)"))
@@ -22,13 +23,15 @@ public final class WebTools: Sendable {
     public static func httpFetch(userAgent: String) -> Fetch {
         { url in
             let headers = ["User-Agent": userAgent, "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"]
-            guard agentPage.get() else { return try Http.request(url, headers: headers, timeout: 25) }
-            return try Http.page(url, headers: headers, timeout: 25, limit: maxPage, allow: refuseLocal)
+            // `fetch` refuses a plainly local address before it asks for a download, so such a request is the host's own.
+            guard let limit = reads.get(), (try? check(url)) != nil else { return try Http.request(url, headers: headers, timeout: 25) }
+            return try Http.page(url, headers: headers, timeout: 25, limit: limit, allow: refuseLocal)
         }
     }
-    /// On while `fetch` downloads a page that an agent chose, so that the built-in downloader restricts itself. A task-local reaches it
-    /// through a closure of the host's that wraps it.
-    private static let agentPage = TaskLocal<Bool>(wrappedValue: false)
+    /// How much the built-in downloader reads for the call at hand: all of a page, 3 MB for `fetch`, and nil while `search` asks its
+    /// endpoint, which may lead to a local address. A task-local reaches it through a closure of the host's that wraps it. A closure
+    /// that moves to another thread loses the value, and the addresses are still checked.
+    private static let reads = TaskLocal<Int?>(wrappedValue: .max)
     /// `fetch` shows text from this many bytes of a page.
     static let maxPage = 3_000_000
     @_spi(Internal) public static let defaultSearchURL = "https://html.duckduckgo.com/html/?q="
@@ -132,7 +135,7 @@ public final class WebTools: Sendable {
     /// A page as text, `max` characters from `offset`.
     public func fetch(_ url: String, offset: Int = 0, max: Int = 6000) throws -> String {
         let u = try Self.check(url)
-        let (status, data) = try Self.agentPage.withValue(true) { try fetcher(u.absoluteString) }
+        let (status, data) = try Self.reads.withValue(Self.maxPage) { try fetcher(u.absoluteString) }
         guard (200..<300).contains(status) else { return "FAIL: HTTP \(status) for \(u.host ?? "")" }
         let page = data.prefix(Self.maxPage), cut = data.count >= Self.maxPage ? 3 : 0       // the limit can cut a character of up to 4 bytes
         let utf8 = (0...cut).lazy.compactMap { String(data: page.dropLast($0), encoding: .utf8) }.first
@@ -149,7 +152,7 @@ public final class WebTools: Sendable {
         let q = query.trimmed
         guard !q.isEmpty, let enc = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return "FAIL: empty query" }
         let base = firstNonEmpty(searchURL(), Self.defaultSearchURL)
-        let (status, data) = try fetcher(base + enc)
+        let (status, data) = try Self.reads.withValue(nil) { try fetcher(base + enc) }
         guard (200..<300).contains(status) else { return "FAIL: search returned HTTP \(status)" }
         let html = String(decoding: data, as: UTF8.self)
         let links = Rx(#"(?is)<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).all(html)

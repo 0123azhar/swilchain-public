@@ -198,6 +198,36 @@ final class MCPClientTests: Base {
         XCTAssertEqual(launches.v, 2)
     }
 
+    // Such a server passed for a running one, so every later request failed until the host restarted.
+    func testAServerThatClosesAPipeButRunsOnIsReplaced() async throws {
+        let peer = """
+        import json, os, sys, time
+        for line in sys.stdin:
+            m = json.loads(line)
+            if 'id' in m: print(json.dumps({'id': m['id'], 'result': m['method']}), flush=True)
+            if m['method'] == 'last' and os.environ.get('CLOSE'):
+                os.close(int(os.environ['CLOSE']))
+                time.sleep(30)
+        """
+        for pipe in ["0", "1"] {                                        // it reads no more, or it answers no more
+            let launches = Locked(0)
+            let client = MCPClient("local", client: "test") {
+                launches.withValue { $0 += 1 }
+                return ("/usr/bin/python3", ["-u", "-c", peer], launches.v == 1 ? ["CLOSE": pipe] : nil)
+            }
+            let last = try await client.request("last", timeout: 5)
+            XCTAssertEqual(last.s, "last", pipe)
+            try await Task.sleep(for: .milliseconds(200))               // it closes the pipe right after that answer
+            do {
+                _ = try await client.request("one", timeout: 5)
+                XCTFail("used a server that has closed pipe \(pipe)")
+            } catch { XCTAssertEqual("\(error)", "local's MCP server stopped", pipe) }
+            let reply = try await client.request("two", timeout: 5)
+            XCTAssertEqual(reply.s, "two", pipe)
+            XCTAssertEqual(launches.v, 2, pipe)
+        }
+    }
+
     /// Whether `pid` is a live process (a zombie counts as gone).
     static func alive(_ pid: Int32) -> Bool {
         var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.size, mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]

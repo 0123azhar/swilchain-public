@@ -36,6 +36,18 @@ final class HttpPageTests: Base {
         XCTAssertLessThan(now() - t0, 5)
     }
 
+    // `allow` looks names up. A name server that never answers holds a lookup for 30 seconds, and nothing can cancel it.
+    func testTheTimeLimitCoversWhatAllowTakes() throws {
+        let listener = try HTTPServer.listen(port: 0, queue: DispatchQueue(label: "page.lookup")) { $0.path == "/a" ? .redirect("/slow") : .html("end") }
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port)
+        for path in ["/slow", "/a"] {                                   // the first address, and one that a redirect leads to
+            let t0 = now()
+            XCTAssertThrowsError(try Http.page("http://127.0.0.1:\(port)\(path)", headers: [:], timeout: 1, limit: 100) { if $0.path == "/slow" { sleep(4) } }, path)
+            XCTAssertLessThan(now() - t0, 3, path)
+        }
+    }
+
     func testEveryHopIsAskedAboutAndARefusalEndsTheDownload() throws {
         let asked = Locked<[String]>([]), served = Locked<[String]>([])
         let listener = try HTTPServer.listen(port: 0, queue: DispatchQueue(label: "page.hops")) { r in

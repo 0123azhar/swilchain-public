@@ -17,16 +17,22 @@ public enum Blocking: Sendable {
     /// From a plain thread or queue only (A2A worker, CLI, MCP stdio): wait for async work. Asserts (debug) that no Swift task is current.
     @available(*, noasync, message: "Await the operation directly from a task")
     public static func wait<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) throws -> T {
+        try wait(until: .distantFuture, work)!
+    }
+
+    /// `wait` with a deadline: work that is not done by then is cancelled and left to end by itself, and the answer is nil.
+    @available(*, noasync, message: "Await the operation directly from a task")
+    @_spi(Internal) public static func wait<T: Sendable>(until deadline: DispatchTime, _ work: @escaping @Sendable () async throws -> T) throws -> T? {
         assert(withUnsafeCurrentTask { $0 == nil }, "Blocking.wait called from a Swift task")
         let done = DispatchSemaphore(value: 0)                 // thread-bound: blocks the calling plain thread until the task ends
         let result = OSAllocatedUnfairLock<Result<T, any Error>?>(initialState: nil)
-        Task.detached {
+        let task = Task.detached {
             let r: Result<T, any Error>
             do { r = .success(try await work()) } catch { r = .failure(error) }
             result.withLock { $0 = r }
             done.signal()
         }
-        done.wait()
+        guard done.wait(timeout: deadline) == .success else { task.cancel(); return nil }
         return try result.withLock { $0 }!.get()
     }
 }

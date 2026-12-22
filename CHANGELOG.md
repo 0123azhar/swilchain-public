@@ -13,13 +13,15 @@
   terminal, so an interrupt sent within that first moment reached nobody and the command ran on.
 - `AgentTerm.stop` (`term_stop`) ends a command that closed its terminal and ran on. It answered "stopped" while the command lived.
 - `MCPClient` survives a stdio server that stops reading. The write after `initialize` raised an exception that Swift cannot
-  catch, and the host ended. Now the request throws "<label>'s MCP server stopped", and the next request starts a new server.
+  catch, and the host ended. Now the request throws "<label>'s MCP server stopped", and the next request starts a new server. That
+  also holds for a server that closes its input or output later and runs on: every later request used to fail.
 - `MCPToolServer.serve()` returns when its client has gone. In a host that ignores SIGPIPE, which every host does once it has run a
   command through the framework, the next reply raised the same kind of exception.
 - `WebTools.fetch` (`web_fetch`) refuses local and private addresses however they are written: numeric forms such as
   `http://0x7f.1/`, names that resolve to a local address, and redirects that lead to one.
 - A broken or hostile page can no longer hold up `web_fetch`. Text extraction takes time in proportion to the page (100 KB of
-  unclosed tags took 23 seconds, a page at the size limit hours), and the built-in download ends after 3 MB or 25 seconds.
+  unclosed tags took 23 seconds, a page at the size limit hours), and the built-in download ends after 3 MB or 25 seconds, name
+  lookups included.
 - `web_fetch` answers `FAIL: the page is not text` for a PDF or an image instead of its raw bytes. It decodes `&amp;lt;` to `&lt;`
   every time, and a page over 3 MB keeps its text when the limit falls inside a character.
 - `WebDocumentLoader` loads only what an approved domain serves. It followed redirects to other sites, read `file://` URLs from
