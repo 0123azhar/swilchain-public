@@ -70,8 +70,8 @@ A tool that fails does not throw. Its `FAIL: …` answer goes back to the model,
 Cancelling the task that runs a turn, or stopping iteration of `agent.stream(_:)`, ends the turn with `CancellationError`. The
 agent checks for cancellation before each model call and each tool call, and before it records the answer, so a model that
 answers after the cancellation neither completes the turn nor starts its tools. A retry wait ends at once, and a cancelled turn
-is never retried, so `onError` never sees a cancellation. HTTP models cancel their request. A synchronous tool that has already
-started runs to the end, because it runs on a dispatch queue outside the task.
+is never retried, so `onError` never sees a cancellation. HTTP models cancel their request, and a `BackendAgent` ends its CLI. A
+synchronous tool that has already started runs to the end, because it runs on a dispatch queue outside the task.
 
 A stream's turn runs in its own task, so it can still be unwinding (a synchronous tool finishing) after the consumer stops.
 A consumer whose own task is cancelled sees its stream end without `.done` and without an error. The `.step` event is

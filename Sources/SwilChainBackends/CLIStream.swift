@@ -16,7 +16,8 @@ public enum CLIStream: Sendable {
         return e
     }
 
-    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
+    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation, by `isCancelled` or of the task that awaits the
+    /// backend's turn. Returns (code, why, stderr tail).
     /// `activity` (when given) gets a start line and a readable line per stream event, which shows the tools of the
     /// ``MCPLaunch/defaultServerName`` server without their server prefix.
     public static func run(_ args: [String], stdin: String, cwd: String, timeoutS: Double, env: [String: String],
@@ -26,12 +27,14 @@ public enum CLIStream: Sendable {
                 activity: activity, isCancelled: isCancelled, onLine: onLine)
     }
 
-    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
+    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation, by `isCancelled` or of the task that awaits the
+    /// backend's turn. Returns (code, why, stderr tail).
     /// `activity` (when given) gets a start line and a readable line per stream event, which shows the tools of `hostServer`
     /// (the host's ``MCPLaunch/serverName``) without their server prefix.
     public static func run(_ args: [String], stdin: String, cwd: String, timeoutS: Double, env: [String: String],
                            hostServer: String, activity: ((String) -> Void)?, isCancelled: () throws -> Bool,
                            onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
+        if Blocking.isCancelled() { return (-SIGTERM, "cancelled", "") }
         guard let p = LineProc(args, cwd: cwd, env: env) else { return (127, "", "cannot launch \(args.first ?? "")") }
         // Off this thread: a CLI that never reads a > 64 KB prompt would otherwise block before the deadline loop starts.
         Thread.detachNewThread { p.write(stdin); p.closeInput() }
@@ -47,7 +50,7 @@ public enum CLIStream: Sendable {
                 try onLine(l)
             case .timeout: break
             }
-            if now() > deadline { why = "timeout" } else if try isCancelled() { why = "cancelled" }
+            if now() > deadline { why = "timeout" } else if try isCancelled() || Blocking.isCancelled() { why = "cancelled" }
             if !why.isEmpty {
                 p.terminate()
                 break

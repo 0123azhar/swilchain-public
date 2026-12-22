@@ -381,6 +381,40 @@ final class CaptureBehaviourTests: XCTestCase {
         XCTAssertFalse(z.partial)
     }
 
+    // A model call that broke off may have cost tokens that nobody reported. Its turn used to read "0 tokens, 0.0 USD".
+    func testACallThatBrokeOffIsNotFree() async throws {
+        let usage = Usage(input: 10, output: 2, costUsd: 0.5), busy = SwilError.transport("busy")
+        func cost(_ model: MockLLM, _ guardrails: [any Guardrail] = [], tools: [any Tool] = []) async throws -> (own: CaptureCost, all: CaptureCost, a: CaptureArtifact) {
+            let capture = CaptureSession()
+            let agent = ToolAgent(name: "a", llm: model, tools: tools, guardrails: guardrails, middleware: [RetryPolicy(maxAttempts: 2, initialDelay: .zero)])
+            _ = try? await capture.run { try await agent.respond(input) }
+            let a = capture.finalize(), turn = try a.single(.turnStarted).id
+            return (a.cost(turn), a.cost(turn, includingNested: true), a)
+        }
+        let failed = try await cost(MockLLM([.failure(busy)]))
+        XCTAssertEqual([failed.own.inputTokens, failed.own.cachedTokens, failed.own.outputTokens], [nil, nil, nil])
+        XCTAssertNil(failed.own.costUsd)
+        XCTAssertTrue(failed.own.partial)
+        XCTAssertTrue(failed.a.cost(try XCTUnwrap(failed.a.events(.modelRequested).first).id).partial)
+
+        let recovered = try await cost(MockLLM([.failure(busy), .text("ok")], usage: usage))
+        XCTAssertEqual([recovered.own.inputTokens, recovered.own.outputTokens], [10, 2])
+        XCTAssertEqual(recovered.own.costUsd, 0.5)
+        XCTAssertTrue(recovered.own.partial)                                  // the first attempt's tokens are missing
+
+        let blocked = try await cost(MockLLM([.text("never")]), [FunctionGuardrail("no") { _, _ in .block("no") }])
+        XCTAssertEqual([blocked.own.inputTokens, blocked.own.outputTokens], [0, 0])   // no model was asked
+        XCTAssertFalse(blocked.own.partial)
+
+        actor Silent: Agent {                                                 // an agent that records nothing
+            nonisolated let name = "silent"
+            func respond(_ input: AgentInput) async throws -> AgentOutput { AgentOutput(text: "ok", engine: "x") }
+        }
+        let asked = try await cost(MockLLM([.toolCall("silent", ["message": "m"]), .text("ok")], usage: usage), tools: [AgentTool(Silent(), description: "s")])
+        XCTAssertEqual([asked.own.inputTokens, asked.all.inputTokens], [20, 20])
+        XCTAssertEqual([asked.own.partial, asked.all.partial], [false, true]) // only the total should hold the other agent's cost
+    }
+
     func testUnfamiliarFormatsAndKindsAreDisclosed() throws {
         let capture = CaptureSession()
         let root = capture.record(.turnStarted, turn: nil, root: true)

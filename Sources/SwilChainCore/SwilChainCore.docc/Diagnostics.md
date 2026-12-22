@@ -70,8 +70,8 @@ run at the same time stay separate, even on one agent and one thread. A backend 
 
 A response's usage belongs to that response (``CaptureUsage``), even when it requested several tools. A backend run's usage is
 recorded on each attempt's end and, as the run's total, once on the end of its `BackendAgent` turn, so a turn's cost counts it
-once. A count the provider did not report is nil, not zero (``Usage/reported``), and a total that misses some is `partial`.
-Cached tokens are part of input.
+once. A count the provider did not report is nil, not zero (``Usage/reported``), and a total that misses some is `partial`. That
+includes a model call that broke off: it may have cost tokens that nobody reported. Cached tokens are part of input.
 Times are monotonic nanoseconds. Parallel executions overlap, so never add their elapsed times.
 
 ## Safe by default

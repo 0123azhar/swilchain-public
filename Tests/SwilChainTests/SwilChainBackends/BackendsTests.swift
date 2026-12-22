@@ -20,6 +20,7 @@ final class FakeHost: BackendHost, RunObserver, @unchecked Sendable {
     var extra: [JSON] = []
     var cancelled = false
     var onStream: (([String]) throws -> Void)?                   // sees the argv while the turn's temporary files exist
+    var onSleep: (() -> Void)?                                   // called when a retry starts to wait
     var settingsValue = BackendSettings(models: ["standard": "m-std"], efforts: ["standard": "high"], retry: (2, 5, 60), pool: "fake")
 
     func binary(_ backend: String) -> String { "/fake/\(backend)" }
@@ -42,7 +43,7 @@ final class FakeHost: BackendHost, RunObserver, @unchecked Sendable {
         for l in t.lines { try onLine(l) }
         return (t.code, why, t.err)
     }
-    func sleep(_ seconds: Double) { slept.append(seconds) }
+    func sleep(_ seconds: Double) { slept.append(seconds); onSleep?() }
     func rateLimit(_ backend: String, _ info: JSON) throws -> Bool { signals.append("rateLimit \(backend)"); return false }
     func throttled(_ backend: String, resetsAt: Double?, _ why: String) throws { signals.append("throttled \(backend)") }
     func afterRun(_ backend: String) throws -> JSON? { signals.append("afterRun \(backend)"); return snapshot }

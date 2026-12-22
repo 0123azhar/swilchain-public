@@ -74,7 +74,8 @@ public struct GeminiBackend: SyncAgentBackend {
         if why == "cancelled" { throw SwilError.cancelled }
         if res.text.isEmpty { res.text = final["response"].s }
         let stats = final["stats"]
-        res.usage = ["input": .int(stats["input_tokens"].int), "cached": .int(stats["cached"].int), "output": .int(stats["output_tokens"].int)]
+        res.setUsage(input: stats["input_tokens"].optInt, cached: stats["cached"].optInt, output: stats["output_tokens"].optInt)
+        res.inputHoldsCached = true
         // no result line (the CLI stopped early) or a result reporting an error is a failed run, never a success
         if code != 0 || !why.isEmpty || !errors.isEmpty || !final.truthy || final["status"].s == "error" {
             res.error = firstNonEmpty(why, errors.joined(separator: "; ").cut(400), final["error"]["message"].s.cut(400), err.tail(400), "exit \(code)")
@@ -94,8 +95,8 @@ public struct GeminiBackend: SyncAgentBackend {
 
 // async main API
 extension GeminiBackend {
-    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool.
+    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool. Cancelling the task stops it.
     public func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) async throws -> RunResult {
-        try await Blocking.run { try self.run(spec, onSession: onSession) }
+        try await Blocking.cancellable { try self.run(spec, onSession: onSession) }
     }
 }

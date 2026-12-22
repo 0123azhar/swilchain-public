@@ -27,7 +27,7 @@ public struct RetryingBackend: SyncAgentBackend {
             if let w = spec.workId { host.activity(w, "↻ \(name) glitch (\(res.result.error.cut(80))); retry \(n)/\(attempts) in \(Int(wait))s") }
             var left = wait
             while left > 0 {                                   // stay responsive to cancellation while waiting
-                if try host.isCancelled(spec.workId) { rec.cancelled(after: decision); throw SwilError.cancelled }
+                if try host.isCancelled(spec.workId) || Blocking.isCancelled() { rec.cancelled(after: decision); throw SwilError.cancelled }
                 let d = min(1, left)
                 host.sleep(d)
                 left -= d
@@ -126,8 +126,8 @@ struct AttemptCapture {
 
 // async main API
 extension RetryingBackend {
-    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool.
+    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool. Cancelling the task stops it.
     public func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) async throws -> RunResult {
-        try await Blocking.run { try self.run(spec, onSession: onSession) }
+        try await Blocking.cancellable { try self.run(spec, onSession: onSession) }
     }
 }

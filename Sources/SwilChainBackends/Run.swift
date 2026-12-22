@@ -66,11 +66,14 @@ public struct RunResult: Sendable {
     public var data: JSON?
     /// Session identifier for a subsequent turn.
     public var sessionId: String?
-    /// Provider usage counters, including earlier attempts when recorded.
+    /// Provider usage counters, including earlier attempts when recorded: `input` (without the cached tokens, except from Gemini, which
+    /// counts them in), `cached` and `output`.
     public var usage: JSON = [:]
     /// Keys of ``usage`` (`input`, `cached`, `output`) the provider did not report, so a capture shows them as unavailable.
     /// ``usage`` keeps its stored shape (an unreported count reads 0); this is never stored or replayed.
     @_spi(Internal) public var usageUnreported: Set<String> = []
+    /// Whether the `input` of ``usage`` counts the cached tokens in. Never stored or replayed.
+    @_spi(Internal) public var inputHoldsCached = false
     /// Errors from earlier attempts repeated by the retry wrapper.
     public var retries: [String] = []
     /// Tool calls observed in the stream, with name, start time, end time and error.
@@ -127,10 +130,12 @@ extension RunResult {
 }
 
 extension CaptureUsage {
-    /// A backend run's usage: a count the run did not report stays unavailable, and a reported zero stays zero.
+    /// A backend run's usage: a count the run did not report stays unavailable, and a reported zero stays zero. Cached tokens are
+    /// part of the input here, whichever way the run counts them.
     @_spi(Internal) public init(_ r: RunResult) {
         func count(_ k: String) -> Int? { r.usageUnreported.contains(k) ? nil : r.usage[k].optInt }
-        self.init(inputTokens: count("input"), cachedTokens: count("cached"), outputTokens: count("output"), costUsd: r.costUsd)
+        let cached = count("cached"), input = count("input").map { r.inputHoldsCached ? $0 : $0 + (cached ?? 0) }
+        self.init(inputTokens: input, cachedTokens: cached, outputTokens: count("output"), costUsd: r.costUsd)
     }
 }
 

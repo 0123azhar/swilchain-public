@@ -181,6 +181,53 @@ final class CaptureBackendTests: XCTestCase {
         XCTAssertTrue(sc.partial)
     }
 
+    /// The same work costs the same input whichever way it runs: cached tokens are part of it, as in a response over HTTP. A run
+    /// keeps its own count, which is stored.
+    func testCachedTokensArePartOfABackendRunsInput() throws {
+        let host = FakeHost(), claude: JSON = ["input_tokens": 100, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 300, "output_tokens": 20]
+        let runs: [(any SyncAgentBackend, [JSON], JSON, [Int?])] = [
+            (ClaudeCodeBackend(name: "claude", host: host), [["type": "result", "is_error": false, "result": "done", "usage": claude]],
+             ["input": 105, "cached": 300, "output": 20], [405, 300, 20]),
+            (CodexBackend(name: "codex", host: host), [["type": "item.completed", "item": ["id": "m", "type": "agent_message", "text": "done"]],
+                                                       ["type": "turn.completed", "usage": ["input_tokens": 500, "cached_input_tokens": 300, "output_tokens": 20]]],
+             ["input": 200, "cached": 300, "output": 20], [500, 300, 20]),
+            (GeminiBackend(name: "gemini", host: host), [["type": "message", "role": "assistant", "content": "done"],
+                                                         ["type": "result", "status": "success", "stats": ["input_tokens": 40, "cached": 10, "output_tokens": 6]]],
+             ["input": 40, "cached": 10, "output": 6], [40, 10, 6]),
+            (GeminiBackend(name: "gemini", host: host), [["type": "message", "role": "assistant", "content": "done"], ["type": "result", "status": "success"]],
+             ["input": 0, "cached": 0, "output": 0], [nil, nil, nil]),
+            (CodexBackend(name: "codex", host: host), [["type": "item.completed", "item": ["id": "m", "type": "agent_message", "text": "done"]], ["type": "turn.completed"]],
+             ["input": 0, "cached": 0, "output": 0], [nil, nil, nil])]
+        for (backend, lines, stored, counted) in runs {
+            host.turns = [(jsonl(lines), 0, "")]
+            let capture = CaptureSession()
+            var spec = RunSpec(prompt: "p", cwd: "/tmp")
+            spec.capture = capture.scope
+            let r = try RetryingBackend(backend, host: host).run(spec, onSession: nil)
+            XCTAssertTrue(r.ok, "\(backend.name): \(r.error)")
+            XCTAssertEqual(r.usage, stored, backend.name)
+            let a = capture.finalize(), cost = a.cost(try a.single(.backendStarted).id)
+            XCTAssertEqual([cost.inputTokens, cost.cachedTokens, cost.outputTokens], counted, backend.name)
+            XCTAssertEqual(cost.partial, counted[0] == nil, backend.name)
+        }
+    }
+
+    func testABackendRunThatNeverReportedATotalIsNotFree() async throws {
+        struct Gone: AgentBackend {
+            let name = "gone"
+            func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) async throws -> RunResult { throw SwilError.runtime("the program went away") }
+        }
+        let capture = CaptureSession()
+        do {
+            _ = try await capture.run { try await BackendAgent(name: "g", backend: Gone(), base: RunSpec(prompt: "", cwd: "/tmp")).respond(AgentInput(text: "p", thread: "t")) }
+            XCTFail("answered")
+        } catch {}
+        let a = capture.finalize(), cost = a.cost(try a.single(.turnStarted).id)
+        XCTAssertEqual([cost.inputTokens, cost.cachedTokens, cost.outputTokens], [nil, nil, nil])
+        XCTAssertNil(cost.costUsd)
+        XCTAssertTrue(cost.partial)
+    }
+
     func testBackendAgentMarksItsOpaqueBoundary() async throws {
         let host = FakeHost()
         host.lines = Self.toolTurn
