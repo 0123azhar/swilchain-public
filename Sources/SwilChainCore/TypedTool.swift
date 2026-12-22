@@ -85,7 +85,11 @@ public struct TypedTool<Arguments: ToolArguments>: Tool {
     /// `args` decoded into `Arguments`; throws ``SwilError/value(_:)`` naming the first field that does not decode.
     public static func decode(_ args: JSON) throws -> Arguments {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { d in                              // .iso8601 reports a wrong date without its coding path
+            let c = try d.singleValueContainer()
+            if let date = try? Date.ISO8601FormatStyle().parse(c.decode(String.self)) { return date }
+            throw DecodingError.dataCorruptedError(in: c, debugDescription: "expected an ISO 8601 date and time, such as 2026-01-31T09:30:00Z")
+        }
         do { return try decoder.decode(Arguments.self, from: Data(args.dump().utf8)) } catch let e as DecodingError {
             if case .dataCorrupted(let c) = e, c.codingPath.isEmpty, let p = SchemaProbe.notInteger(args, JSONSchema(for: Arguments.self).json) {
                 throw SwilError.value("\(p): expected an integer")

@@ -136,10 +136,15 @@ struct CompletionFrames {
 
     func finish(_ sink: Sink) throws {
         guard let reason else { throw SwilError.transport("Missing completion stop reason") }
+        if case .other("schema_enforcement_failed") = reason { throw SwilError.transport("The answer did not match its schema") }   // sending again can help
         let tools = try calls.sorted { $0.key < $1.key }.map { _, call -> ToolCall in
             let raw = call.arguments.isEmpty && adapter.api == .anthropic ? "{}" : call.arguments
             guard !call.name.isEmpty, let args = JSON.parse(raw), case .object = args else {
-                throw SwilError.transport("Invalid tool call")
+                switch reason {                        // no transport error, which would be sent again, when a limit cut the call
+                case .maxTokens: throw SwilError.runtime("The reply reached its token limit inside a tool call; raise maxTokens")
+                case .other("model_context_window_exceeded"): throw SwilError.runtime("The reply filled the model's context inside a tool call")
+                default: throw SwilError.transport("Invalid tool call")
+                }
             }
             return ToolCall(id: call.id, name: call.name, arguments: args)
         }

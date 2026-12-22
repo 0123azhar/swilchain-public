@@ -8,18 +8,19 @@ extension HTTPLLM {
         var system = [JSON]()
         var messages = [JSON]()
         for message in r.messages {
-            let blocks: [JSON] = message.content.map {
+            let blocks: [JSON] = message.content.compactMap {
                 switch $0 {
                 case let .image(data, mime):
                     let encoded = data.base64EncodedString()
                     return anthropic
                         ? ["type": "image", "source": ["type": "base64", "media_type": J(mime), "data": J(encoded)]]
                         : ["type": "image_url", "image_url": ["url": J("data:" + mime + ";base64," + encoded)]]
-                case .text(let text): return ["type": "text", "text": J(text)]
-                case .json(let json): return ["type": "text", "text": J(json.dump())]
+                case .text(let text): return anthropic && text.trimmed.isEmpty ? nil : ["type": "text", "text": J(text)]   // a blank block is refused
+                case .json(let json): return ["type": "text", "text": J(json.readable())]
                 }
             }
             if anthropic && message.role == .system { system += blocks; continue }
+            if anthropic && blocks.isEmpty && message.toolCalls.isEmpty && message.role != .tool { continue }   // so is a message without one
             var wire: JSON = ["role": J(message.role.rawValue), "content": .array(blocks)]
             if !anthropic, blocks.allSatisfy({ $0["type"] == "text" }) {
                 wire["content"] = J(blocks.map { $0["text"].s }.joined())
@@ -45,7 +46,7 @@ extension HTTPLLM {
         }
         body["messages"] = .array(messages)
         if !system.isEmpty { body["system"] = .array(system) }
-        if anthropic { body["max_tokens"] = J(r.maxTokens ?? 4096) }
+        if anthropic { body["max_tokens"] = J(r.maxTokens ?? Self.anthropicMaxTokens) }
         else {
             body["stream_options"] = ["include_usage": true]
             if let max = r.maxTokens {
@@ -59,9 +60,10 @@ extension HTTPLLM {
         }
         if let temperature = r.temperature { body["temperature"] = J(temperature) }
         if !r.stop.isEmpty { body[anthropic ? "stop_sequences" : "stop"] = J(r.stop) }
-        if let schema = r.outputSchema {
-            if anthropic { body["output_config"]["format"] = ["type": "json_schema", "schema": schema.json] }
-            else { body["response_format"] = ["type": "json_schema", "json_schema": ["name": "response", "strict": true, "schema": schema.json]] }
+        if let answer = r.outputSchema {
+            let schema = Self.strict(answer.json, everyKeyRequired: !anthropic)
+            if anthropic { body["output_config"]["format"] = ["type": "json_schema", "schema": schema] }
+            else { body["response_format"] = ["type": "json_schema", "json_schema": ["name": "response", "strict": true, "schema": schema]] }
         }
         if !r.tools.isEmpty {
             body["tools"] = .array(r.tools.map {
@@ -79,5 +81,30 @@ extension HTTPLLM {
             body["tool_choice"] = choice
         }
         return body
+    }
+
+    /// The schema of an answer in the form that providers enforce: an object allows no other keys than its properties. OpenAI also
+    /// wants every property to be required, so there an optional one is required and may be null. An object that lists no
+    /// properties, and whatever the schema already says about other keys, stays as it is.
+    static func strict(_ schema: JSON, everyKeyRequired: Bool) -> JSON {
+        func strict(_ s: JSON) -> JSON { Self.strict(s, everyKeyRequired: everyKeyRequired) }
+        func mayBeNull(_ s: JSON) -> Bool {
+            s["type"] == "null" || s["type"].arr.contains("null") || (s["anyOf"].arr + s["oneOf"].arr).contains(where: mayBeNull)
+        }
+        var s = schema
+        for key in ["properties", "$defs", "definitions"] {
+            if case .object(let schemas) = s[key] { s[key] = .object(schemas.mapValues(strict)) }
+        }
+        for key in ["anyOf", "oneOf"] {
+            if case .array(let schemas) = s[key] { s[key] = .array(schemas.map(strict)) }
+        }
+        if case .object = s["items"] { s["items"] = strict(s["items"]) }
+        guard case .object(let properties) = s["properties"], !properties.isEmpty else { return s }
+        if s["additionalProperties"].isNull { s["additionalProperties"] = false }
+        guard everyKeyRequired else { return s }
+        let required = s["required"].strings, optional = properties.keys.filter { !required.contains($0) }.sorted()
+        for key in optional where !mayBeNull(properties[key] ?? .null) { s["properties"][key] = ["anyOf": [properties[key] ?? .null, ["type": "null"]]] }
+        s["required"] = J(required + optional)
+        return s
     }
 }
