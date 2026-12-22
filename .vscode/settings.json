@@ -1,5 +1,5 @@
 {
-	// Single tests run, debug and show coverage in the Testing view (Swift extension). The CI checks are tasks (tasks.json).
+	// Single tests run, debug and show coverage in the Testing view (Swift extension). The checks are tasks (tasks.json).
 	"files.insertFinalNewline": true,
 	"files.trimFinalNewlines": true,
 	"files.trimTrailingWhitespace": true,
@@ -8,8 +8,6 @@
 		"editor.formatOnSave": false,
 		"editor.rulers": [140]
 	},
-	// Coverage of the framework itself, as in `.github/ci.sh coverage`.
-	"swift.excludeFromCodeCoverage": ["Examples", "Tests"],
-	"github-actions.workflows.pinned.workflows": [".github/workflows/ci.yml", ".github/workflows/extended.yml"],
-	"github-actions.workflows.pinned.refresh.enabled": true
+	// Coverage of the framework itself, as in `scripts/check.sh coverage`.
+	"swift.excludeFromCodeCoverage": ["Examples", "Tests"]
 }

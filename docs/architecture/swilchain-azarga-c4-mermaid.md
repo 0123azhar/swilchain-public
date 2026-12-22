@@ -21,7 +21,7 @@ System_Ext(x_steam, "Steam", "Release target for desktop games (drawn with App S
 System_Ext(x_a2a, "Remote A2A client", "[ASSUMPTION] Another agent or remote tool that submits A2A tasks which become work rows (diagram lane 1 'A2A task'). Identity not drawn.")
 System_Ext(x_llmapi, "Model provider APIs", "[ASSUMPTION] Hosted model APIs (Anthropic, OpenAI, Google) that the agent CLIs call#59; also any OpenAI-compatible endpoint reached by HTTPLLM. Not drawn in the source diagram.")
 System_Ext(x_devices, "Test devices", "Real devices used by DeviceRun for acceptance proof (no agent involved).")
-System_Ext(x_github, "GitHub", "Hosts both repos#59; runs SwilChain CI (.github/ci.sh on macOS runners) and publishes releases from tags.")
+System_Ext(x_github, "GitHub", "Hosts both repos, their pull requests and SwilChain's tagged releases.")
 Rel(owner, studio, "Queues work, approves releases, inspects runs", "SwiftUI app / studio CLI / owner MCP")
 Rel(studio, owner, "Sends approval requests and failure notices", "Notify (macOS notification [ASSUMPTION]) (async)")
 Rel(owner, x_claude, "Works with the game-studio plugin and owner tools", "Claude Code session")
@@ -43,7 +43,7 @@ Rel(x_ghmcp, x_github, "Calls GitHub API", "HTTPS REST/GraphQL")
 Rel(studio, x_asc, "Uploads approved releases (live upload not yet selected)", "ASC API [ASSUMPTION] (async)")
 Rel(studio, x_steam, "Uploads approved releases", "Steamworks [ASSUMPTION] (async)")
 Rel(x_a2a, studio, "Submits tasks that become work rows", "A2A JSON-RPC over HTTP (async)")
-Rel(x_github, swilchain, "Runs CI and publishes tagged releases", "GitHub Actions, macOS runners (async)")
+Rel(x_github, swilchain, "Hosts the source and tagged releases", "git over HTTPS (async)")
 UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```
 
@@ -394,21 +394,21 @@ title 1 · System context · SwilChain
 System(swilchain, "SwilChain", "Swift agent framework: one library product per concept (models, tools, retrieval, memory, agents, tracing, storage, MCP, A2A, HTTP). Core has zero third-party dependencies#59; Studio is its first client.")
 Person(extdev, "Framework consumer", "[ASSUMPTION] Any Swift developer who imports the public SwilChain package into their own macOS app. Not drawn in the source diagram#59; implied by the public repo and the plain-import consumer check.")
 System_Ext(studio, "azarga Studio", "Local, owner-supervised AI game/app studio. Turns queued work items into verified, approved releases by running a checkpointed 16-node pipeline whose agent steps are delegated to Claude, Codex or Gemini CLIs, each restricted to a role MCP server.")
-System_Ext(x_github, "GitHub", "Hosts both repos#59; runs SwilChain CI (.github/ci.sh on macOS runners) and publishes releases from tags.")
+System_Ext(x_github, "GitHub", "Hosts both repos, their pull requests and SwilChain's tagged releases.")
 System_Ext(x_fm, "Apple Foundation Models", "On-device Apple language model used by SwilChainFoundationModels (FoundationModelsLLM). Studio does not use it.")
 System_Ext(x_ghmcp, "github-mcp-server", "GitHub's MCP server#59; provides github_* tools (issues, PRs, actions, releases).")
 Rel(extdev, swilchain, "Imports library products", "SwiftPM")
 Rel(studio, swilchain, "Built on 12 of 13 products, pinned exact 0.4.0", "SwiftPM")
 Rel(studio, x_ghmcp, "Proxies github_* tools", "MCP JSON-RPC stdio")
 Rel(x_ghmcp, x_github, "Calls GitHub API", "HTTPS REST/GraphQL")
-Rel(x_github, swilchain, "Runs CI and publishes tagged releases", "GitHub Actions, macOS runners (async)")
+Rel(x_github, swilchain, "Hosts the source and tagged releases", "git over HTTPS (async)")
 Rel(swilchain, x_fm, "Generates on-device completions", "FoundationModels (macOS 26)")
 UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```
 
 ## 2 · Containers · SwilChain
 
-Key: plain macro = in scope; `_Ext` = outside this view's scope or external; `System_Boundary` = the view's own elements; relationships read `label` [technology]; `(async)` = asynchronous.
+Key: plain macro = in scope; `Person` = person; `_Ext` = outside this view's scope or external; `System_Boundary` = the view's own elements; relationships read `label` [technology]; `(async)` = asynchronous.
 
 ```mermaid
 C4Container
@@ -419,14 +419,14 @@ System_Ext(x_codex, "Codex CLI", "OpenAI's agent CLI, spawned per agent step as 
 System_Ext(x_gemini, "Gemini CLI", "Google's agent CLI, third provider for agent steps.")
 System_Ext(x_fm, "Apple Foundation Models", "On-device Apple language model used by SwilChainFoundationModels (FoundationModelsLLM). Studio does not use it.")
 System_Ext(x_llmapi, "Model provider APIs", "[ASSUMPTION] Hosted model APIs (Anthropic, OpenAI, Google) that the agent CLIs call#59; also any OpenAI-compatible endpoint reached by HTTPLLM. Not drawn in the source diagram.")
-System_Ext(x_github, "GitHub", "Hosts both repos#59; runs SwilChain CI (.github/ci.sh on macOS runners) and publishes releases from tags.")
+Person(owner, "Owner", "Solo studio owner and developer. Queues work (product, feature, fix, release, qa, small fix), answers digest-bound release approvals, inspects diagnostics, and maintains SwilChain.")
 System_Boundary(boundary, "SwilChain") {
   Container(sc_lib, "SwilChain libraries", "13 SwiftPM library products, Swift 6", "The framework: one product per concept, linked in-process by clients. Every target depends on SwilChainCore#59; providers and integrations are separate products.")
   Container(sc_examples, "Examples", "SwiftPM executable target", "7 runnable examples: Chat, Declarative, RAG, MCP, A2A, ToolAgent, BuildLogDiagnostics.")
   Container(sc_tests, "SwilChainTests", "SwiftPM test target", "Per-module tests plus FrameworkRulesTests (no client knowledge, no mutable globals, import lists, dependency graph).")
   Container(sc_consumer, "Tests/Consumer", "Separate SwiftPM package", "Plain-import smoke client of all 13 products#59; proves the public API works without @testable or SPI.")
-  Container(sc_ci, "ci.sh", "bash (.github/ci.sh)", "build --build-tests -warnings-as-errors, swift test, 13 DocC archives, consumer build, FoundationModels tests on macOS 26.")
-  Container(sc_docc, "DocC archives", "DocC", "[ASSUMPTION] 13 documentation archives, one per product, built by CI#59; publication target not drawn.")
+  Container(sc_checks, "check.sh", "bash (scripts/check.sh)", "Runs every check on the owner's Mac: build -warnings-as-errors, swift test, consumer build and tests, 13 DocC archives, public API comparison, repeated concurrency tests.")
+  Container(sc_docc, "DocC archives", "DocC", "13 documentation archives, one per product, built by check.sh#59; not published.")
 }
 Rel(x_claude, x_llmapi, "Requests model completions", "HTTPS [ASSUMPTION]")
 Rel(x_codex, x_llmapi, "Requests model completions", "HTTPS [ASSUMPTION]")
@@ -444,10 +444,10 @@ Rel(sc_examples, sc_lib, "Imports products", "Swift import")
 Rel(sc_tests, sc_lib, "Tests every target#59; FrameworkRulesTests", "swift test")
 Rel(sc_tests, sc_examples, "Runs examples as tests", "SwiftPM dependency")
 Rel(sc_consumer, sc_lib, "Plain import (all 13)", "SwiftPM path dependency")
-Rel(sc_ci, sc_tests, "build -warnings-as-errors, swift test", "bash, swift")
-Rel(sc_ci, sc_consumer, "Builds plain-import client", "swift build")
-Rel(sc_ci, sc_docc, "Builds 13 DocC archives", "swift package / docc")
-Rel(x_github, sc_ci, "Runs on push, PR and tag (macOS 14 + 26)", "GitHub Actions (async)")
+Rel(sc_checks, sc_tests, "build -warnings-as-errors, swift test", "bash, swift")
+Rel(sc_checks, sc_consumer, "Builds plain-import client", "swift build")
+Rel(sc_checks, sc_docc, "Builds 13 DocC archives", "swift package / docc")
+Rel(owner, sc_checks, "Runs before every merge and release", "Terminal or VS Code task")
 UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```
 
@@ -874,7 +874,7 @@ System_Ext(x_xcode, "Xcode toolchain", "Builds, tests, installs and launches App
 System_Ext(x_devices, "Test devices", "Real devices used by DeviceRun for acceptance proof (no agent involved).")
 System_Ext(x_vscode, "VS Code + studio-mcp extension", "Editor whose extension exposes vscode_* tools (symbols, diagnostics, definitions) to Studio over MCP.")
 System_Ext(x_ghmcp, "github-mcp-server", "GitHub's MCP server#59; provides github_* tools (issues, PRs, actions, releases).")
-System_Ext(x_github, "GitHub", "Hosts both repos#59; runs SwilChain CI (.github/ci.sh on macOS runners) and publishes releases from tags.")
+System_Ext(x_github, "GitHub", "Hosts both repos, their pull requests and SwilChain's tagged releases.")
 System_Ext(x_asc, "App Store Connect", "Release target for Apple builds. Live upload is not yet selected#59; Release.execute uses a service simulator for soak.")
 System_Ext(x_steam, "Steam", "Release target for desktop games (drawn with App Store Connect).")
 System_Ext(x_a2a, "Remote A2A client", "[ASSUMPTION] Another agent or remote tool that submits A2A tasks which become work rows (diagram lane 1 'A2A task'). Identity not drawn.")
@@ -900,7 +900,7 @@ Rel(x_ghmcp, x_github, "Calls GitHub API", "HTTPS REST/GraphQL")
 Rel(studio, x_asc, "Uploads approved releases (live upload not yet selected)", "ASC API [ASSUMPTION] (async)")
 Rel(studio, x_steam, "Uploads approved releases", "Steamworks [ASSUMPTION] (async)")
 Rel(x_a2a, studio, "Submits tasks that become work rows", "A2A JSON-RPC over HTTP (async)")
-Rel(x_github, swilchain, "Runs CI and publishes tagged releases", "GitHub Actions, macOS runners (async)")
+Rel(x_github, swilchain, "Hosts the source and tagged releases", "git over HTTPS (async)")
 Rel(swilchain, x_fm, "Generates on-device completions", "FoundationModels (macOS 26)")
 UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```
@@ -1052,25 +1052,25 @@ Rel(diag, st_caps, "5. Read CaptureArtifact: events, causal links, retries, cost
 UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```
 
-## 5 · Dynamic · D6 · SwilChain CI verification
+## 5 · Dynamic · D6 · SwilChain checks before a merge
 
-Key: plain macro = in scope; `_Ext` = outside this view's scope or external; relationships are numbered steps `label` [technology]; `(async)` = asynchronous.
+Key: plain macro = in scope; `Person` = person; relationships are numbered steps `label` [technology].
 
 ```mermaid
 C4Dynamic
-title 5 · Dynamic · D6 · SwilChain CI verification
-System_Ext(x_github, "GitHub", "Hosts both repos#59; runs SwilChain CI (.github/ci.sh on macOS runners) and publishes releases from tags.")
-Container(sc_ci, "ci.sh", "bash (.github/ci.sh)", "build --build-tests -warnings-as-errors, swift test, 13 DocC archives, consumer build, FoundationModels tests on macOS 26.")
+title 5 · Dynamic · D6 · SwilChain checks before a merge
+Person(owner, "Owner", "Solo studio owner and developer. Queues work (product, feature, fix, release, qa, small fix), answers digest-bound release approvals, inspects diagnostics, and maintains SwilChain.")
+Container(sc_checks, "check.sh", "bash (scripts/check.sh)", "Runs every check on the owner's Mac: build -warnings-as-errors, swift test, consumer build and tests, 13 DocC archives, public API comparison, repeated concurrency tests.")
 Container(sc_tests, "SwilChainTests", "SwiftPM test target", "Per-module tests plus FrameworkRulesTests (no client knowledge, no mutable globals, import lists, dependency graph).")
 Container(sc_lib, "SwilChain libraries", "13 SwiftPM library products, Swift 6", "The framework: one product per concept, linked in-process by clients. Every target depends on SwilChainCore#59; providers and integrations are separate products.")
 Container(sc_consumer, "Tests/Consumer", "Separate SwiftPM package", "Plain-import smoke client of all 13 products#59; proves the public API works without @testable or SPI.")
-Container(sc_docc, "DocC archives", "DocC", "[ASSUMPTION] 13 documentation archives, one per product, built by CI#59; publication target not drawn.")
-Rel(x_github, sc_ci, "1. Run on push / PR / tag", "GitHub Actions (async)")
-Rel(sc_ci, sc_tests, "2. swift build --build-tests -warnings-as-errors#59; swift test", "bash, swift")
+Container(sc_docc, "DocC archives", "DocC", "13 documentation archives, one per product, built by check.sh#59; not published.")
+Rel(owner, sc_checks, "1. scripts/check.sh all", "Terminal or VS Code task")
+Rel(sc_checks, sc_tests, "2. swift build --build-tests -warnings-as-errors#59; swift test", "bash, swift")
 Rel(sc_tests, sc_lib, "3. Per-module tests + FrameworkRulesTests", "swift test")
-Rel(sc_ci, sc_consumer, "4. Build plain-import client", "swift build")
+Rel(sc_checks, sc_consumer, "4. Build plain-import client", "swift build")
 Rel(sc_consumer, sc_lib, "5. Import all 13 products", "SwiftPM")
-Rel(sc_ci, sc_docc, "6. Build 13 DocC archives", "docc")
+Rel(sc_checks, sc_docc, "6. Build 13 DocC archives", "docc")
 UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```
 
@@ -1128,7 +1128,7 @@ Deployment_Node(b_n_cloud, "Internet SaaS", "HTTPS") {
     System_Ext(i_n_llm_x_llmapi, "Model provider APIs", "[ASSUMPTION] Hosted model APIs (Anthropic, OpenAI, Google) that the agent CLIs call#59; also any OpenAI-compatible endpoint reached by HTTPLLM. Not drawn in the source diagram.")
   }
   Deployment_Node(b_n_gh, "GitHub", "github.com") {
-    System_Ext(i_n_gh_x_github, "GitHub", "Hosts both repos#59; runs SwilChain CI (.github/ci.sh on macOS runners) and publishes releases from tags.")
+    System_Ext(i_n_gh_x_github, "GitHub", "Hosts both repos, their pull requests and SwilChain's tagged releases.")
   }
   Deployment_Node(b_n_store, "Distribution", "App Store Connect, Steam") {
     System_Ext(i_n_store_x_asc, "App Store Connect", "Release target for Apple builds. Live upload is not yet selected#59; Release.execute uses a service simulator for soak.")
@@ -1198,37 +1198,29 @@ Rel(i_n_agent_x_codex, n_n_kc, "Reads provider sign-in", "Keychain / file [ASSUM
 UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```
 
-## 6 · Deployment · CI · SwilChain on GitHub Actions
+## 6 · Deployment · Checks · SwilChain on the owner's Mac
 
 Key: plain macro = in scope; `_Ext` = outside this view's scope or external; `Deployment_Node` = deployment node (×N = identical nodes); relationships read `label` [technology]; `(async)` = asynchronous.
 
 ```mermaid
 C4Deployment
-title 6 · Deployment · CI · SwilChain on GitHub Actions
+title 6 · Deployment · Checks · SwilChain on the owner's Mac
 Deployment_Node(n_gh_rel, "GitHub Releases", "github.com")
-Deployment_Node(b_gha, "GitHub Actions", "GitHub-hosted macOS runners") {
-  Deployment_Node(b_r14, "macOS runner", "macOS 14+ [ASSUMPTION: exact image]") {
-    Container_Ext(i_r14_sc_ci, "ci.sh", "bash (.github/ci.sh)", "build --build-tests -warnings-as-errors, swift test, 13 DocC archives, consumer build, FoundationModels tests on macOS 26.")
-    Container_Ext(i_r14_sc_tests, "SwilChainTests", "SwiftPM test target", "Per-module tests plus FrameworkRulesTests (no client knowledge, no mutable globals, import lists, dependency graph).")
-    Container_Ext(i_r14_sc_consumer, "Tests/Consumer", "Separate SwiftPM package", "Plain-import smoke client of all 13 products#59; proves the public API works without @testable or SPI.")
-    Container_Ext(i_r14_sc_examples, "Examples", "SwiftPM executable target", "7 runnable examples: Chat, Declarative, RAG, MCP, A2A, ToolAgent, BuildLogDiagnostics.")
-    Container_Ext(i_r14_sc_docc, "DocC archives", "DocC", "[ASSUMPTION] 13 documentation archives, one per product, built by CI#59; publication target not drawn.")
-    Container_Ext(i_r14_sc_lib, "SwilChain libraries", "13 SwiftPM library products, Swift 6", "The framework: one product per concept, linked in-process by clients. Every target depends on SwilChainCore#59; providers and integrations are separate products.")
-  }
-  Deployment_Node(b_r26, "macOS 26 runner", "macOS 26") {
-    Container_Ext(i_r26_sc_tests, "SwilChainTests", "SwiftPM test target", "Per-module tests plus FrameworkRulesTests (no client knowledge, no mutable globals, import lists, dependency graph).")
-  }
+Deployment_Node(b_mac, "Owner's Mac", "macOS 26 or later, Xcode with Swift 6") {
+  Container_Ext(i_mac_sc_checks, "check.sh", "bash (scripts/check.sh)", "Runs every check on the owner's Mac: build -warnings-as-errors, swift test, consumer build and tests, 13 DocC archives, public API comparison, repeated concurrency tests.")
+  Container_Ext(i_mac_sc_tests, "SwilChainTests", "SwiftPM test target", "Per-module tests plus FrameworkRulesTests (no client knowledge, no mutable globals, import lists, dependency graph).")
+  Container_Ext(i_mac_sc_consumer, "Tests/Consumer", "Separate SwiftPM package", "Plain-import smoke client of all 13 products#59; proves the public API works without @testable or SPI.")
+  Container_Ext(i_mac_sc_examples, "Examples", "SwiftPM executable target", "7 runnable examples: Chat, Declarative, RAG, MCP, A2A, ToolAgent, BuildLogDiagnostics.")
+  Container_Ext(i_mac_sc_docc, "DocC archives", "DocC", "13 documentation archives, one per product, built by check.sh#59; not published.")
+  Container_Ext(i_mac_sc_lib, "SwilChain libraries", "13 SwiftPM library products, Swift 6", "The framework: one product per concept, linked in-process by clients. Every target depends on SwilChainCore#59; providers and integrations are separate products.")
 }
-Rel(i_r14_sc_examples, i_r14_sc_lib, "Imports products", "Swift import")
-Rel(i_r14_sc_tests, i_r14_sc_lib, "Tests every target#59; FrameworkRulesTests", "swift test")
-Rel(i_r26_sc_tests, i_r14_sc_lib, "Tests every target#59; FrameworkRulesTests", "swift test")
-Rel(i_r14_sc_tests, i_r14_sc_examples, "Runs examples as tests", "SwiftPM dependency")
-Rel(i_r26_sc_tests, i_r14_sc_examples, "Runs examples as tests", "SwiftPM dependency")
-Rel(i_r14_sc_consumer, i_r14_sc_lib, "Plain import (all 13)", "SwiftPM path dependency")
-Rel(i_r14_sc_ci, i_r14_sc_tests, "build -warnings-as-errors, swift test", "bash, swift")
-Rel(i_r14_sc_ci, i_r26_sc_tests, "build -warnings-as-errors, swift test", "bash, swift")
-Rel(i_r14_sc_ci, i_r14_sc_consumer, "Builds plain-import client", "swift build")
-Rel(i_r14_sc_ci, i_r14_sc_docc, "Builds 13 DocC archives", "swift package / docc")
-Rel(i_r14_sc_ci, n_gh_rel, "Publishes release after tagged CI passes", "GitHub API (async)")
+Rel(i_mac_sc_examples, i_mac_sc_lib, "Imports products", "Swift import")
+Rel(i_mac_sc_tests, i_mac_sc_lib, "Tests every target#59; FrameworkRulesTests", "swift test")
+Rel(i_mac_sc_tests, i_mac_sc_examples, "Runs examples as tests", "SwiftPM dependency")
+Rel(i_mac_sc_consumer, i_mac_sc_lib, "Plain import (all 13)", "SwiftPM path dependency")
+Rel(i_mac_sc_checks, i_mac_sc_tests, "build -warnings-as-errors, swift test", "bash, swift")
+Rel(i_mac_sc_checks, i_mac_sc_consumer, "Builds plain-import client", "swift build")
+Rel(i_mac_sc_checks, i_mac_sc_docc, "Builds 13 DocC archives", "swift package / docc")
+Rel(i_mac_sc_checks, n_gh_rel, "release.sh tags and publishes once every check passed", "git, gh (async)")
 UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 ```

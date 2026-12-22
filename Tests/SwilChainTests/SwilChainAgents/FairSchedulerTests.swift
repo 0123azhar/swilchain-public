@@ -31,7 +31,7 @@ final class FairSchedulerTests: Base {
     // The ordering behind the Thread Sanitizer reports of 2026-11-30: waitAll runs on one worker thread of the scheduler's
     // queue, and a job that ends then hops back to complete on another worker thread. Repeated so it occurs on every run.
     // The accesses are serialized by the queue, but TSan sees no ordering between jobs on a DispatchSerialQueue executor;
-    // .github/tsan-suppressions.txt covers FairScheduler for that reason.
+    // scripts/tsan-suppressions.txt covers FairScheduler for that reason.
     func testWaitAllReturnsAfterEachRoundOfJobsHasFinished() throws {
         let s = FairScheduler(maxParallel: 2, threadPrefix: "round-job-")
         for round in 0..<400 {

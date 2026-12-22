@@ -11,10 +11,13 @@
   ctrl-c did nothing when the host was a script's background job, and pipelines such as `yes | head -1` reported a broken pipe.
 - A ctrl-c sent right after a terminal command starts now interrupts it. The launch returned before the command had claimed its
   terminal, so an interrupt sent within that first moment reached nobody and the command ran on.
-- CI: `main` and release tags take only commits whose new `CI passed` check succeeded. 0.4.0 was merged and tagged before its
-  checks finished. CI also builds and tests with Swift 6.0, stops a build that never finishes after 10 minutes, repeats the
-  capture tests, and no longer cancels a run on `main` when a newer commit arrives. The public API is compared with Xcode 27, because
-  the comparison also builds 0.4.0.
+
+### Changed
+
+- The checks run on the maintainer's Mac; the GitHub Actions workflows are gone. `scripts/check.sh all` is the gate for `main`, and
+  `scripts/release.sh` tags a version only after that gate passed for its commit. 0.4.0 was merged and tagged before its checks
+  finished. The hosted checks last ran on 2026-12-22: the package builds with Swift 6.0, 6.1.2, 6.3.3 and 6.4, and every test passes
+  with 6.0, 6.1.2 and 6.4.
 
 ## 0.4.0
 
