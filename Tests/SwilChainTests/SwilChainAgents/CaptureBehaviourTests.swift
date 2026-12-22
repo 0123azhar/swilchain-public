@@ -162,9 +162,13 @@ final class CaptureBehaviourTests: XCTestCase {
         XCTAssertEqual(a.executions(of: withheld.id).count, 1)
         XCTAssertEqual(a.result(of: blocked.id)?.outcome, .blocked)
         XCTAssertEqual(a.result(of: withheld.id)?.disposition, .withheld)
-        XCTAssertEqual(a.findings.map(\.code), [.toolBlocked, .toolResultWithheld])
-        XCTAssertEqual(a.findings.first?.evidence["executions"], "0")
-        XCTAssertEqual(a.findings.last?.evidence["executions"], "1")
+        // The two calls run at the same time, so either finding can come first.
+        XCTAssertEqual(a.findings.count, 2)
+        for (code, call, executions) in [(CaptureFinding.Code.toolBlocked, blocked, "0"), (.toolResultWithheld, withheld, "1")] {
+            let finding = try XCTUnwrap(a.findings.first { $0.code == code })
+            XCTAssertEqual(finding.subject.flatMap { a.event($0) }?.link(.about)?.target, call.id)
+            XCTAssertEqual(finding.evidence["executions"], executions)
+        }
         let sent = await model.requests
         XCTAssertEqual(toolText(sent[1]), ["FAIL: guardrail policy blocked danger: not allowed", "FAIL: guardrail policy withheld the answer of secret: contains a secret"])
         XCTAssertFalse(String(decoding: try a.jsonData(), as: UTF8.self).contains("not allowed"), "guardrail reasons are never exported")
