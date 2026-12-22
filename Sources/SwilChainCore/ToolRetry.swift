@@ -94,6 +94,7 @@ public struct ToolRetryDecision: Sendable, Equatable {
 /// `maxAttempts` counts the first attempt, so 2 allows one retry. With `requireReadOnly` (the default) a listed tool must
 /// also declare ``ToolHints/readOnly``: running a tool twice is only safe when running it once changes nothing.
 /// Cancellation, blocked or rewritten calls, invalid arguments and plain `FAIL:` answers are never retried.
+/// List several policies to give different tools different budgets: each decides about the tools it lists.
 ///
 /// ```swift
 /// let agent = ToolAgent(name: "builder", llm: model, tools: [readBuildLog],
@@ -136,13 +137,15 @@ public struct ToolRetryPolicy: AgentMiddleware {
 }
 
 extension Middlewares {
-    /// Asks every middleware in order; the first answer other than ``ToolRetryDecision/pass`` decides. The agent then applies its
-    /// ceiling and declines for a cancelled task.
+    /// Asks every middleware in order; the first answer other than ``ToolRetryDecision/pass`` decides. A policy that does not list the
+    /// tool leaves the decision to a later middleware; its reason stands when no other decides. The agent then applies its ceiling
+    /// and declines for a cancelled task.
     public static func toolRetry(_ middleware: [any AgentMiddleware], _ failure: ToolFailure, context: AgentContext) async -> ToolRetryOutcome {
         var requested = ToolRetryDecision.pass, source: String?
         for m in middleware {
             let d = await m.onToolFailure(failure, context: context)
-            if requested.isPass, !d.isPass { requested = d; source = String(describing: type(of: m)) }
+            let undecided = requested.isPass || (requested.reason == .notListed && d.reason != .notListed)
+            if undecided, !d.isPass { requested = d; source = String(describing: type(of: m)) }
         }
         var effective = requested.isPass ? .decline(.noPolicy) : requested
         if effective.retry, failure.attempt >= ToolRetryDecision.agentCeiling { effective = .decline(.agentCeiling, budget: requested.budget) }

@@ -4,7 +4,7 @@ Run your own code around every model call and tool call, retry failed model call
 
 ## Overview
 
-An ``AgentMiddleware`` has five hooks, and each defaults to changing nothing:
+An ``AgentMiddleware`` has six hooks, and each defaults to changing nothing:
 
 | Hook | Runs | Returns |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ An ``AgentMiddleware`` has five hooks, and each defaults to changing nothing:
 | ``AgentMiddleware/beforeTool(_:context:)`` | before each tool call | the call to run (the model's id is kept) |
 | ``AgentMiddleware/afterTool(_:result:context:)`` | after each tool call | the answer the model reads |
 | ``AgentMiddleware/onError(_:attempt:context:)`` | when a model call throws | ``ErrorRecovery/fail`` or ``ErrorRecovery/retry(after:)`` |
+| ``AgentMiddleware/onToolFailure(_:context:)`` | when a tool throws ``RetryableToolError`` | ``ToolRetryDecision/pass``, a retry or a decline |
 
 List middleware in an ``AgentBuilder`` block, or pass `ToolAgent(middleware:)`. Hooks run in the order listed, and each sees
 what the one before it returned. Guardrails run after middleware on tool calls and answers, so a guardrail always has the last
@@ -48,9 +49,10 @@ the same step again, so a display can drop the text that the failed attempt sent
 
 A tool request is retried only when its tool throws ``RetryableToolError`` and a middleware's
 ``AgentMiddleware/onToolFailure(_:context:)`` grants it. ``ToolRetryPolicy`` does so for the tools it lists, up to `maxAttempts`
-attempts per request (the first included), and by default only for tools that declare ``ToolHints/readOnly``. `beforeTool`,
-the guardrails and `afterTool` run once per request, and each attempt is its own `tool` span. Without a grant, or once the
-budget is used up, the model reads `FAIL: <message>` as before. See <doc:Diagnostics> to see each decision.
+attempts per request (the first included), and by default only for tools that declare ``ToolHints/readOnly``. List several
+policies to give different tools different budgets. `beforeTool`, the guardrails and `afterTool` run once per request, and each
+attempt is its own `tool` span. Without a grant, or once the budget is used up, the model reads `FAIL: <message>` as before. See
+<doc:Diagnostics> to see each decision.
 
 ### Errors
 

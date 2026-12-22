@@ -48,7 +48,8 @@ public protocol AgentMiddleware: Sendable {
     /// Decides what happens after model call `attempt` (from 1) throws `error`.
     func onError(_ error: any Error, attempt: Int, context: AgentContext) async -> ErrorRecovery
     /// Decides whether a tool request whose attempt threw ``RetryableToolError`` runs again. The first middleware that does not
-    /// answer ``ToolRetryDecision/pass`` decides; see ``ToolRetryPolicy``.
+    /// answer ``ToolRetryDecision/pass`` decides, but one that declines because it does not list the tool
+    /// (``ToolRetryDecision/Reason/notListed``) leaves the decision to those after it; see ``ToolRetryPolicy``.
     func onToolFailure(_ failure: ToolFailure, context: AgentContext) async -> ToolRetryDecision
 }
 

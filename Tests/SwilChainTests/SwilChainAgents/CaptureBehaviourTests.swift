@@ -102,6 +102,20 @@ final class CaptureBehaviourTests: XCTestCase {
         XCTAssertEqual(unknown.toolExecutions, 1)
     }
 
+    // The first policy declined every tool it did not list, so a policy listed after it never got to decide about its own tools.
+    func testEachToolIsRetriedByThePolicyThatListsIt() async throws {
+        let policies = [ToolRetryPolicy(tools: ["a"], maxAttempts: 2), ToolRetryPolicy(tools: ["b"], maxAttempts: 3)]
+        for (name, attempts, budget, reason) in [("a", 2, 2, "budgetExhausted"), ("b", 3, 3, "budgetExhausted"), ("c", 1, nil, "notListed")] {
+            let tool = Probe(name) { _ in throw RetryableToolError("busy") }, capture = CaptureSession()
+            let agent = ToolAgent(name: "a", llm: MockLLM([.toolCall(name, ["q": "x"]), .text("done")]), tools: [tool], middleware: policies)
+            _ = try await capture.run { try await agent.respond(input) }
+            let last = try XCTUnwrap(capture.finalize().events(.toolRetry).last)
+            XCTAssertEqual(tool.entries.v, attempts, name)
+            XCTAssertEqual(last.reason, CaptureCode(rawValue: reason), name)
+            XCTAssertEqual(last.budget, budget, name)
+        }
+    }
+
     func testModelRetryIsSeparateFromToolRetry() async throws {
         let model = MockLLM([.failure(SwilError.transport("HTTP 503")), .text("ok")])
         let agent = ToolAgent(name: "a", llm: model, middleware: [RetryPolicy(maxAttempts: 2, initialDelay: .zero)])

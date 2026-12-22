@@ -1,6 +1,6 @@
 # SwilChain changelog
 
-## Unreleased
+## 0.4.1
 
 ### Fixed
 
@@ -11,13 +11,29 @@
   ctrl-c did nothing when the host was a script's background job, and pipelines such as `yes | head -1` reported a broken pipe.
 - A ctrl-c sent right after a terminal command starts now interrupts it. The launch returned before the command had claimed its
   terminal, so an interrupt sent within that first moment reached nobody and the command ran on.
+- `AgentTerm.stop` (`term_stop`) ends a command that closed its terminal and ran on. It answered "stopped" while the command lived.
+- `MCPClient` survives a stdio server that stops reading. The write after `initialize` raised an exception that Swift cannot
+  catch, and the host ended. Now the request throws "<label>'s MCP server stopped", and the next request starts a new server.
+- `MCPToolServer.serve()` returns when its client has gone. In a host that ignores SIGPIPE, which every host does once it has run a
+  command through the framework, the next reply raised the same kind of exception.
+- `WebTools.fetch` (`web_fetch`) refuses local and private addresses however they are written: numeric forms such as
+  `http://0x7f.1/`, names that resolve to a local address, and redirects that lead to one.
+- A broken or hostile page can no longer hold up `web_fetch`. Text extraction takes time in proportion to the page (100 KB of
+  unclosed tags took 23 seconds, a page at the size limit hours), and the built-in download ends after 3 MB or 25 seconds.
+- `web_fetch` answers `FAIL: the page is not text` for a PDF or an image instead of its raw bytes. It decodes `&amp;lt;` to `&lt;`
+  every time, and a page over 3 MB keeps its text when the limit falls inside a character.
+- `WebDocumentLoader` loads only what an approved domain serves. It followed redirects to other sites, read `file://` URLs from
+  disk and indexed HTTP error pages as documents. Its built-in download now also ends after 2 MB or 30 seconds.
+- Several `ToolRetryPolicy` values work side by side, so different tools can have different budgets. The first one used to decide
+  for every tool, also for those it does not list.
+- The documentation lists all six middleware hooks and says where records that arrive after `finalize()` are counted.
 
 ### Changed
 
 - The checks run on the maintainer's Mac; the GitHub Actions workflows are gone. `scripts/check.sh all` is the gate for `main`, and
   `scripts/release.sh` tags a version only after that gate passed for its commit. 0.4.0 was merged and tagged before its checks
-  finished. The hosted checks last ran on 2026-12-22: the package builds with Swift 6.0, 6.1.2, 6.3.3 and 6.4, and every test passes
-  with 6.0, 6.1.2 and 6.4.
+  finished. The hosted checks last ran on 2026-12-22, with the first three fixes above: the package built with Swift 6.0, 6.1.2,
+  6.3.3 and 6.4, and every test passed with 6.0, 6.1.2 and 6.4. The later fixes were built and tested with Swift 6.4 only.
 
 ## 0.4.0
 
