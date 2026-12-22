@@ -21,6 +21,10 @@ swift test                     # includes the Examples target
 CI runs the same checks through `.github/ci.sh`, which you can run too: `.github/ci.sh smoke` builds a client that uses
 plain imports only, and `.github/ci.sh` without arguments lists the others.
 
+A pull request can merge once its `CI passed` check succeeds. CI covers the oldest supported toolchain (Swift 6.0) and the
+newest hosted one, which can differ from yours. If a job ends with "The job was not acquired by Runner", GitHub had no Mac
+free: rerun the failed jobs, because nothing was tested.
+
 ## Reporting a failure
 
 Include the package tag or revision, the public entry point you used, the expected outcome and what you observed.

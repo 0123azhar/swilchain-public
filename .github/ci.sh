@@ -13,6 +13,7 @@
 #   coverage                            line coverage per product of Sources/SwilChain*, and its least-tested files
 #   smoke                               build and run Tests/Consumer's Smoke and its tests, a client that uses plain imports only
 #   bench <base> [rounds]               Tests/Consumer's Bench against <base> and this checkout, alternately, on one machine
+#   passed <needs JSON> [job...]        fail unless every job of ci.yml passed; only the named jobs may be skipped
 set -uo pipefail
 
 ROOT=$(pwd)
@@ -322,6 +323,22 @@ check_bench() {
     [ -z "$slower" ] || { annotate error "Benchmark" "$slower slower than $base by more than ${limit}×"; return 1; }
 }
 
+check_passed() {
+    local needs=$1 listed skipped bad jobs job; shift
+    listed=$(jq -r 'to_entries[] | "\(.key)\t\(.value.result)"' <<< "$needs") || { echo "FAIL: CI: the job results are not JSON"; return 1; }
+    skipped=$(awk -F'\t' -v may=" $* " '$2 == "skipped" && index(may, " " $1 " ") { print $1 }' <<< "$listed" | paste -sd' ' -)
+    bad=$(awk -F'\t' -v may=" $* " '$1 != "" && $2 != "success" && !($2 == "skipped" && index(may, " " $1 " ")) { print $1 ": " $2 }' <<< "$listed")
+    # A job that is missing from the gate's `needs` could fail unnoticed. Only the gate and the release it guards may be.
+    jobs=$(awk '/^[a-z]/ { jobs = /^jobs:/ } jobs && /^  [A-Za-z0-9_-]+:/ { sub(/:.*/, ""); print $1 }' "$ROOT/.github/workflows/ci.yml" | grep -vxE 'passed|release')
+    for job in $jobs; do
+        grep -q "^$job"$'\t' <<< "$listed" || bad+="${bad:+$'\n'}$job: missing from the needs of the job \"passed\""
+    done
+    if [ -z "$bad" ]; then echo "OK: CI: $(grep -c $'\tsuccess$' <<< "$listed") jobs passed${skipped:+, skipped: $skipped}"; return 0; fi
+    echo "FAIL: CI: $(wc -l <<< "$bad" | tr -d ' ') of $(wc -w <<< "$jobs" | tr -d ' ') jobs did not pass"
+    while IFS= read -r job; do echo "  $job"; annotate error "CI job" "$job"; done <<< "$bad"
+    return 1
+}
+
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in
     toolchain) check_toolchain ;;
@@ -333,5 +350,6 @@ case $cmd in
     coverage) check_coverage ;;
     smoke) check_smoke ;;
     bench) check_bench "$@" ;;
-    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    passed) check_passed "$@" ;;
+    *) awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; exit 2 ;;
 esac

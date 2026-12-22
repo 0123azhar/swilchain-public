@@ -7,8 +7,10 @@ on:
     tags: ['*']
   workflow_dispatch:
 
+# A new push to a pull request replaces its running checks. Runs on main and on tags always finish, so that no commit there
+# goes unchecked.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -25,11 +27,31 @@ jobs:
       - name: Record the toolchain
         run: .github/ci.sh toolchain
       - name: Build with warnings as errors
+        timeout-minutes: 10       # normally 1 to 2; Swift 6.3.3 once compiled a module without end
         run: swift build --build-tests -Xswiftc -warnings-as-errors
       - name: Test
         run: .github/ci.sh test --skip-build
       - name: Build DocC archives
         run: .github/ci.sh docc
+      - name: Build and run a public consumer
+        run: .github/ci.sh smoke
+
+  # CONTRIBUTING.md promises Swift 6.0, and compilers differ: 0.4.0 built with 6.4 but crashed 6.1.2 and never finished on 6.3.3.
+  oldest:
+    name: Oldest supported toolchain (Swift 6.0, macOS 15)
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - name: Record the toolchain
+        run: .github/ci.sh toolchain
+      - name: Build with warnings as errors
+        timeout-minutes: 10
+        run: swift build --build-tests -Xswiftc -warnings-as-errors
+      - name: Test
+        run: .github/ci.sh test --skip-build
       - name: Build and run a public consumer
         run: .github/ci.sh smoke
 
@@ -44,6 +66,7 @@ jobs:
       - name: Record the toolchain
         run: .github/ci.sh toolchain
       - name: Build with warnings as errors
+        timeout-minutes: 10       # normally 1 to 2; Swift 6.3.3 once compiled a module without end
         run: swift build --build-tests -Xswiftc -warnings-as-errors
       - name: Test FoundationModelsLLM
         run: .github/ci.sh test --skip-build --filter FoundationModelsLLMTests
@@ -64,20 +87,21 @@ jobs:
       - name: Document FoundationModelsLLM with this SDK
         run: .github/ci.sh docc SwilChainFoundationModels --expect SwilChainFoundationModels/FoundationModelsLLM
 
-  # AgentStreamTests once failed 1 run in 7 on macOS 27.2.1 with Swift 6.4.2. Swift concurrency's runtime ships with the OS,
-  # so this repeats the cancellation tests on the newest hosted OS. A failure names its run, test and assertion.
-  cancellation:
-    name: Cancellation tests, repeated (macOS 26)
+  # A test that depends on how tasks interleave can pass most runs: AgentStreamTests once failed 1 run in 7, and a capture test
+  # 1 in 150. This repeats the tests that cancel turns or run tools at the same time, on the newest hosted OS, because Swift
+  # concurrency's runtime ships with the OS. A failure names its run, test and assertion.
+  concurrency:
+    name: Concurrency tests, repeated (macOS 26)
     runs-on: macos-26
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Record the toolchain
         run: .github/ci.sh toolchain
-      - name: Repeat the cancellation tests
+      - name: Repeat the cancellation and capture tests
         run: >-
-          .github/ci.sh repeat 25 480
-          'AgentStreamTests|ToolAgentMiddlewareTests/testCancellingATurn|ExamplesTests/testShowEndsACancelledTurn|InterruptionTests/testCancell'
+          .github/ci.sh repeat 60 480
+          'AgentStreamTests|ToolAgentMiddlewareTests/testCancellingATurn|ExamplesTests/testShowEndsACancelledTurn|InterruptionTests/testCancell|Capture[A-Za-z]+Tests'
 
   api:
     name: Public API changes
@@ -94,10 +118,27 @@ jobs:
       - name: Compare the public API with the latest release
         run: .github/ci.sh api
 
+  # The one check that the rules for main and for release tags require. It runs even when a job above failed, because GitHub
+  # counts a skipped check as passed. `api` needs a pull request.
+  passed:
+    name: CI passed
+    if: always()
+    needs: [framework, oldest, apple-model, concurrency, api]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Require every job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          MAY_SKIP: ${{ github.event_name != 'pull_request' && 'api' || '' }}
+        run: .github/ci.sh passed "$NEEDS" $MAY_SKIP
+
   release:
     name: Publish the release
-    needs: [framework, apple-model, cancellation]
-    if: github.ref_type == 'tag'
+    needs: passed
+    # Without its own status check, this job would be skipped along with `api`, which never runs on a tag.
+    if: ${{ !cancelled() && needs.passed.result == 'success' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

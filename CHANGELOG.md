@@ -9,6 +9,9 @@
   its capture bookkeeping. The API, the recorded events and their order are unchanged.
 - Commands in an `AgentTerm` session start with default signal handling. They used to inherit the signals their host ignores, so
   ctrl-c did nothing when the host was a script's background job, and pipelines such as `yes | head -1` reported a broken pipe.
+- CI: `main` and release tags take only commits whose new `CI passed` check succeeded. 0.4.0 was merged and tagged before its
+  checks finished. CI also builds and tests with Swift 6.0, stops a build that never finishes after 10 minutes, repeats the
+  capture tests, and no longer cancels a run on `main` when a newer commit arrives.
 
 ## 0.4.0
 
