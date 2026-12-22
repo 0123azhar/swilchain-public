@@ -106,13 +106,16 @@ jobs:
   api:
     name: Public API changes
     if: github.event_name == 'pull_request'
-    # macOS 26, because SwilChainFoundationModels has public API only with an SDK that has FoundationModels.
-    runs-on: macos-26
-    timeout-minutes: 30
+    # Xcode 27, because the comparison compiles the latest release too, and Swift 6.3.3 (Xcode 26) never finishes 0.4.0. The SDK must
+    # have FoundationModels, or SwilChainFoundationModels has no public API to compare.
+    runs-on: xcode-27
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Record the toolchain
+        run: .github/ci.sh toolchain
       # Unchanged and changed both pass: an intentional change is noted under Unreleased in CHANGELOG.md, and the job
       # warns. A missing baseline or a failed comparison fails the job, so a PR never looks compared when it was not.
       - name: Compare the public API with the latest release

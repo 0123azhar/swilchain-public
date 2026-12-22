@@ -13,7 +13,8 @@
   terminal, so an interrupt sent within that first moment reached nobody and the command ran on.
 - CI: `main` and release tags take only commits whose new `CI passed` check succeeded. 0.4.0 was merged and tagged before its
   checks finished. CI also builds and tests with Swift 6.0, stops a build that never finishes after 10 minutes, repeats the
-  capture tests, and no longer cancels a run on `main` when a newer commit arrives.
+  capture tests, and no longer cancels a run on `main` when a newer commit arrives. The public API is compared with Xcode 27, because
+  the comparison also builds 0.4.0.
 
 ## 0.4.0
 
