@@ -1,5 +1,6 @@
 // A2A client (v1.0 JSON-RPC): call a remote agent, and wrap it as an Agent (A2ARemoteAgent) or as a Tool (A2ARemoteTool).
-// SendMessage waits for the server; a task that comes back unfinished is polled with GetTask until it ends or `timeout` passes.
+// SendMessage waits for the server; a task that comes back unfinished is polled with GetTask until it ends, waits for the caller or
+// `timeout` passes.
 import Foundation
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainAgents
@@ -57,14 +58,21 @@ public final class A2AClient: Sendable {
         return reply["result"]
     }
 
-    /// Send a message and return the task once it has ended (or is still running after `timeout`).
+    /// Send a message and return the task once it has ended or waits for the caller, or as it is after `timeout`. An agent that
+    /// answers with a message instead of a task gives the same JSON: a completed task without an id, its status holding the message.
     public func send(_ text: String, data: JSON? = nil, contextId: String? = nil, wait: Bool = true) async throws -> JSON {
         var parts: [JSON] = []
         if !text.isEmpty { parts.append(["text": J(text)]) }
         if let d = data { parts.append(["data": d]) }
         var m: JSON = ["messageId": J(UUID().uuidString.lowercased()), "role": "ROLE_USER", "parts": .array(parts)]
         if let c = contextId { m["contextId"] = J(c) }
-        var task = try await call("SendMessage", ["message": m, "configuration": ["returnImmediately": .bool(!wait)]])["task"]
+        let result = try await call("SendMessage", ["message": m, "configuration": ["returnImmediately": .bool(!wait)]])
+        if case .object = result["message"] {
+            return ["contextId": J(result["message"]["contextId"].str ?? contextId ?? ""),
+                    "status": ["state": "TASK_STATE_COMPLETED", "message": result["message"]]]
+        }
+        var task = result["task"]
+        guard !task["id"].s.isEmpty else { throw SwilError.transport("A2A: neither a task nor a message from \(url)") }
         let deadline = now() + timeout
         while wait, !Self.finished(task), now() < deadline {
             try await Task.sleep(nanoseconds: UInt64(max(pollEvery, 0) * 1e9))
@@ -86,12 +94,23 @@ public final class A2AClient: Sendable {
     public static func state(_ task: JSON) -> String {
         task["status"]["state"].s.replacingOccurrences(of: "TASK_STATE_", with: "").lowercased().replacingOccurrences(of: "_", with: "-")
     }
-    /// Whether polling can stop for this task state.
-    public static func finished(_ task: JSON) -> Bool { A2AServer.terminal.contains(state(task)) }
-    /// The reply text: the artifacts' text parts, else the status message's.
+    /// Whether polling can stop for this task state: the task has ended, or it waits for the caller (`input-required`,
+    /// `auth-required`).
+    public static func finished(_ task: JSON) -> Bool {
+        let state = state(task)
+        return A2AServer.terminal.contains(state) || state == "input-required" || state == "auth-required"
+    }
+    /// The reply as text: the artifacts' parts, else the status message's. A data part is given as JSON, and a file as one line that
+    /// names it.
     public static func reply(_ task: JSON) -> String {
         let parts = task["artifacts"].arr.flatMap { $0["parts"].arr } + (task["artifacts"].arr.isEmpty ? task["status"]["message"]["parts"].arr : [])
-        return parts.compactMap { $0["text"].str }.joined(separator: "\n")
+        return parts.compactMap { part in
+            if let t = part["text"].str { return t }
+            if !part["data"].isNull { return part["data"].readable(indent: 1) }
+            let file = part["file"].isNull ? part : part["file"]                      // v0.3 nests what v1.0 says on the part
+            let facts = ["filename", "name", "url", "uri", "mediaType", "mimeType"].compactMap { file[$0].str }
+            return facts.isEmpty ? nil : "[file: \(facts.joined(separator: ", "))]"
+        }.joined(separator: "\n")
     }
 }
 
@@ -164,21 +183,24 @@ public struct A2ARemoteTool: SyncTool {
         self.maxText = maxText
     }
 
-    /// Named and described by the agent's card.
+    /// Named and described by the agent's card. In the name, characters other than ASCII letters and digits become `_`, and it ends
+    /// after 64 characters, because model providers refuse other tool names.
     public init(client: A2AClient, card: JSON, name: String? = nil) {
-        let slug = card["name"].s.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
-        self.init(client: client, name: name ?? "a2a_" + slug, description: card["description"].str ?? card["name"].s)
+        let slug = String(card["name"].s.lowercased().map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
+        self.init(client: client, name: name ?? ("a2a_" + slug).cut(64), description: card["description"].str ?? card["name"].s)
     }
 
-    /// `OK: <name> context <id>` and the reply, or `FAIL: <name>: <state or error>`.
+    /// `OK: <name> context <id>` and the whole reply, or `FAIL: <name>: <state or error>`. An agent that asks something back gives
+    /// `FAIL: <name>: input-required: <question>` and the `context_id` to answer with.
     public func call(_ args: JSON) async throws -> String {
         let a = try ToolDispatch.bounded(self, args)
         if let m = ToolDispatch.missing(self, a) { return ToolDispatch.fmt(false, "\(name): missing argument '\(m)'") }
         do {
             let task = try await client.send(a["message"].s, contextId: a["context_id"].str)
-            let state = A2AClient.state(task), reply = A2AClient.reply(task)
-            guard state == "completed" else { return ToolDispatch.fmt(false, "\(name): \(state)\(reply.isEmpty ? "" : ": " + reply.cut(200))") }
-            return ToolDispatch.fmt(true, "\(name) context \(task["contextId"].s)", J(reply))
+            let state = A2AClient.state(task), reply = A2AClient.reply(task), context = task["contextId"].s
+            if state == "completed" { return ToolDispatch.answer(name + (context.isEmpty ? "" : " context \(context)"), reply) }
+            return "FAIL: \(name): \(state)" + (reply.isEmpty ? "" : ": " + reply)
+                + (state == "input-required" && !context.isEmpty ? "\nTo answer, send a message with context_id \(context)" : "")
         } catch { return ToolDispatch.fmt(false, "\(name): \(error)") }
     }
 
@@ -186,3 +208,5 @@ public struct A2ARemoteTool: SyncTool {
     @available(*, noasync)
     public func call(_ args: JSON) throws -> String { try Blocking.wait { try await self.call(args) } }
 }
+
+@_spi(Internal) extension A2ARemoteTool: DelegatingTool {}

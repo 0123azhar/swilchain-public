@@ -39,6 +39,20 @@ final class MCPClientTests: Base {
         XCTAssertEqual(replies.1.s, "two")
     }
 
+    // `Process` decomposed them, so a file server got its folder in another spelling than the paths that it was then asked for.
+    func testAServerGetsItsArgumentsAsTheyWereWritten() async throws {
+        let peer = """
+        import json, sys
+        for line in sys.stdin:
+            m = json.loads(line)
+            if 'id' in m: print(json.dumps({'id': m['id'], 'result': sys.argv[1].encode().hex()}), flush=True)
+        """
+        let folder = "/Dokumente/Größe"
+        let client = MCPClient("local", client: "test") { ("/usr/bin/python3", ["-u", "-c", peer, folder], nil) }
+        let got = try await client.request("argument")
+        XCTAssertEqual(got.s, folder.utf8.map { String(format: "%02x", $0) }.joined())
+    }
+
     /// A transport serving `pages` by cursor ("" for the first), recording each tools/list request's params.
     static func paged(_ pages: Locked<[String: JSON]>, _ seen: Locked<[JSON]>) -> MCPClient.Transport {
         { msg in

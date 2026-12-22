@@ -1,3 +1,5 @@
+@_spi(Internal) import SwilChainCore
+@_spi(Internal) import SwilChainAgents
 @_spi(Internal) import SwilChainTools
 @_spi(Internal) import SwilChainHTTP
 @testable @_spi(Internal) import SwilChainMCP
@@ -89,5 +91,39 @@ final class MCPFrameworkTests: Base {
         XCTAssertTrue(bad.hasPrefix("FAIL: look: saw bad"))
         do { _ = try await reg.invoke("demo_look", [:]); XCTFail("missing path") } catch {}                               // the remote schema's required still applies
         XCTAssertEqual(sent.v.last?["params"]["name"], "look")
+    }
+
+    // A server's answer used to lose every part that was not plain text, and everything after its first 20 lines.
+    func testTheWholeAnswerOfAServerReachesTheModel() async throws {
+        let long = (1...45).map { "line \($0)" }.joined(separator: "\n")
+        let image: JSON = ["type": "image", "mimeType": "image/png", "data": "iVBORw0="]
+        let answers: [String: JSON] = [
+            "mixed": ["content": [["type": "text", "text": "Found it:"],
+                                  ["type": "resource", "resource": ["uri": "file:///notes.txt", "mimeType": "text/plain", "text": "buy milk"]],
+                                  image, ["type": "resource", "resource": ["uri": "file:///a.pdf", "mimeType": "application/pdf", "blob": "JVBERi0="]],
+                                  ["type": "resource_link", "uri": "file:///b.txt", "name": "b.txt"]],
+                      "structuredContent": ["found": true]],                             // said in the text already
+            "long": ["content": [["type": "text", "text": J(long)]]],
+            "data": ["content": [], "structuredContent": ["sum": 3]],
+            "chart": ["content": [image], "structuredContent": ["sum": 3]],
+            "silent": ["content": []],
+            "failed": ["content": [["type": "text", "text": J(long)]], "isError": true],
+            "failedSilently": ["content": [], "isError": true]]
+        let expected = [
+            "mixed": "OK: mixed\nFound it:\n[file:///notes.txt]\nbuy milk\n[image, image/png, not shown]\n"
+                + "[resource, file:///a.pdf, application/pdf, not shown]\n[resource_link, b.txt, file:///b.txt]",
+            "long": "OK: long\n" + long, "data": "OK: data\n{\n \"sum\": 3\n}", "chart": "OK: chart\n[image, image/png, not shown]\n{\n \"sum\": 3\n}",
+            "silent": "OK: silent", "failed": "FAIL: failed: " + long, "failedSilently": "FAIL: failedSilently"]
+        let client = MCPClient("Demo", client: "test") { ("/usr/bin/false", [], nil) }
+        await client.setTransport { m in
+            guard m["method"].s == "tools/list" else { return ["result": answers[m["params"]["name"].s] ?? .null] }
+            return ["result": ["tools": .array(answers.keys.sorted().map { ["name": J($0), "inputSchema": ["type": "object"]] })]]
+        }
+        let tools = try await client.remoteTools(prefix: ""), names = tools.map(\.name)
+        let llm = ScriptedLLM([Message(role: .assistant, content: [], toolCalls: names.map { ToolCall(id: $0, name: $0, arguments: [:]) }), ScriptedLLM.say("done")])
+        _ = try await ToolAgent(name: "a", llm: llm, tools: tools).respond(AgentInput(text: "go", thread: "t"))
+        let seen = toolResults(llm.requests.v[1])
+        XCTAssertEqual(seen.count, expected.count)
+        for (name, result) in zip(names, seen) { XCTAssertEqual(result, expected[name], name) }
     }
 }

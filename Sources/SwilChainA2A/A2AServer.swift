@@ -391,7 +391,7 @@ public final class A2AServer: Sendable {
         }
         guard let t = started else { return }
         var state = "completed", reply: String
-        do { reply = try await agent.respond(AgentInput(text: t["user"]["text"].s, thread: t["context"].s, fresh: t["fresh"].truthy)).text }
+        do { reply = try await agent.respond(AgentInput(text: t["user"]["text"].s, thread: t["context"].s, fresh: t["fresh"].truthy)).passedOn }
         catch { state = "failed"; reply = failed + "\(error)" }
         let end = state, text = reply.cut(maxText)
         await store.mutate { s in

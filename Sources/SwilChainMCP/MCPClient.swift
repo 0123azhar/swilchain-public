@@ -118,8 +118,7 @@ public actor MCPClient {
         stop()                             // release the dead server's stdin pipe before restarting
         let (exe, args, env) = try launch()
         let p = Process(), inPipe = Pipe(), outPipe = Pipe()
-        p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = args
+        Sh.command(p, exe, args)
         if let env = env { p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 } }
         p.standardInput = inPipe
         p.standardOutput = outPipe
@@ -253,11 +252,24 @@ public actor MCPClient {
         return all
     }
 
-    /// Call one tool; returns its text and whether the server marked it as an error.
+    /// Call one tool; returns its answer as text and whether the server marked it as an error. The text covers every part of the
+    /// answer: text as it is, an embedded text file under its address, and anything else (an image, audio, a binary file, a link) as
+    /// one line that names it. An answer without text gives its `structuredContent` as JSON.
     public func call(_ name: String, _ args: JSON, timeout: Double) throws -> (String, Bool) {
         let r = try request("tools/call", ["name": J(name), "arguments": args], timeout: timeout)
-        let text = r["content"].arr.compactMap { $0["text"].str }.joined(separator: "\n")
-        return (text.isEmpty ? r["structuredContent"].dump(indent: 1) : text, r["isError"].truthy)
+        let parts = r["content"].arr, data = r["structuredContent"]
+        let told = parts.contains { !$0["text"].s.isEmpty || !$0["resource"]["text"].s.isEmpty }   // servers repeat the data as text
+        let lines = parts.map(Self.text) + (told || data.isNull ? [] : [data.readable(indent: 1)])
+        return (lines.filter { !$0.isEmpty }.joined(separator: "\n"), r["isError"].truthy)
+    }
+
+    /// One part of a tool's answer as text.
+    static func text(_ part: JSON) -> String {
+        if let text = part["text"].str { return text }
+        let file = part["resource"].isNull ? part : part["resource"], uri = file["uri"].str
+        if let text = file["text"].str { return (uri.map { "[\($0)]\n" } ?? "") + text }
+        let withheld = file["data"].isNull && file["blob"].isNull ? nil : "not shown"
+        return "[" + ([part["type"].str, file["name"].str, uri, file["mimeType"].str, withheld].compactMap { $0 }).joined(separator: ", ") + "]"
     }
 }
 
@@ -288,10 +300,10 @@ public struct MCPRemoteTool: SyncTool {
         self.timeout = timeout
     }
 
-    /// `OK: <name>` with the server's text, or `FAIL: <name>: <text>` when the server marked it as an error.
+    /// `OK: <name>` with the server's whole answer, or `FAIL: <name>: <answer>` when the server marked it as an error.
     public func call(_ args: JSON) async throws -> String {
         let (text, err) = try await client.call(remoteName, args, timeout: timeout)
-        return ToolDispatch.fmt(!err, "\(remoteName)\(err ? ": " + text.cut(200) : "")", err ? nil : J(text))
+        return err ? "FAIL: \(remoteName)" + (text.isEmpty ? "" : ": " + text) : ToolDispatch.answer(remoteName, text)
     }
 }
 
