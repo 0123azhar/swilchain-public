@@ -13,12 +13,24 @@ public final class WebTools: Sendable {
 
     /// The built-in downloader (a GET with a browser-like Accept header and a 25-second timeout) sending `userAgent`.
     ///
+    /// For ``fetch(_:offset:max:)`` it reads at most 3 MB, within those 25 seconds, and refuses local and private addresses, also
+    /// when a name resolves to one or a redirect leads there.
+    ///
     /// ```swift
     /// let web = WebTools(fetch: WebTools.httpFetch(userAgent: "MyAgent/2.1 (+https://example.com/bot)"))
     /// ```
     public static func httpFetch(userAgent: String) -> Fetch {
-        { try Http.request($0, headers: ["User-Agent": userAgent, "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"], timeout: 25) }
+        { url in
+            let headers = ["User-Agent": userAgent, "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"]
+            guard agentPage.get() else { return try Http.request(url, headers: headers, timeout: 25) }
+            return try Http.page(url, headers: headers, timeout: 25, limit: maxPage, allow: refuseLocal)
+        }
     }
+    /// On while `fetch` downloads a page that an agent chose, so that the built-in downloader restricts itself. A task-local reaches it
+    /// through a closure of the host's that wraps it.
+    private static let agentPage = TaskLocal<Bool>(wrappedValue: false)
+    /// `fetch` shows text from this many bytes of a page.
+    static let maxPage = 3_000_000
     @_spi(Internal) public static let defaultSearchURL = "https://html.duckduckgo.com/html/?q="
 
     /// (url) -> (status, body).
@@ -41,19 +53,77 @@ public final class WebTools: Sendable {
         }
         let local = host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".internal") || host.contains(":")
             || Rx(#"^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)"#).test(host) || !host.contains(".")
-        if local { throw SwilError.value("local and private addresses are off limits") }
+        if local { throw offLimits }
         return u
     }
+    private static let offLimits = SwilError.value("local and private addresses are off limits")
 
-    static let entities = ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&#x27;": "'", "&apos;": "'", "&nbsp;": " ", "&mdash;": "—", "&ndash;": "–", "&hellip;": "…"]
+    /// `check`, and no address the host stands for is local. The resolver reads each spelling as the connection does, and a name it does
+    /// not know is left to the connection. The connection resolves the name again, so a DNS server that answers differently the
+    /// second time is not caught.
+    static func refuseLocal(_ url: URL) throws {
+        let host = try check(url.absoluteString).host ?? ""
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, nil, &list) == 0 else { return }
+        defer { freeaddrinfo(list) }
+        var next = list
+        while let entry = next?.pointee, let address = entry.ai_addr {
+            let v6 = entry.ai_family == AF_INET6
+            let start = v6 ? MemoryLayout<sockaddr_in6>.offset(of: \.sin6_addr)! : MemoryLayout<sockaddr_in>.offset(of: \.sin_addr)!
+            if isLocal(Array(UnsafeRawBufferPointer(start: UnsafeRawPointer(address) + start, count: v6 ? 16 : 4))) { throw offLimits }
+            next = entry.ai_next
+        }
+    }
+
+    /// Whether the bytes of an IPv4 or IPv6 address name this Mac, a private or link-local network, carrier NAT, multicast or a reserved
+    /// range. IPv4 inside IPv6 (`::ffff:a.b.c.d`, `::a.b.c.d` with `::1`, NAT64's `64:ff9b::a.b.c.d`) counts as that IPv4 address.
+    static func isLocal(_ a: [UInt8]) -> Bool {
+        if a.count == 16 {
+            let v4: [[UInt8]] = [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF], [0, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0]]
+            if v4.contains(Array(a[..<12])) { return isLocal(Array(a[12...])) }
+            return a[0] & 0xFE == 0xFC || (a[0] == 0xFE && a[1] >= 0x80) || a[0] == 0xFF
+        }
+        switch (a[0], a[1]) {
+        case (0, _), (10, _), (100, 64...127), (127, _), (169, 254), (172, 16...31), (192, 168), (224..., _): return true
+        default: return false
+        }
+    }
+
+    /// `&amp;` comes last: `&amp;lt;` is the text `&lt;`, not a `<`.
+    static let entities: KeyValuePairs = ["&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&#x27;": "'", "&apos;": "'", "&nbsp;": " ", "&mdash;": "—",
+                                          "&ndash;": "–", "&hellip;": "…", "&amp;": "&"]
+    /// Opening (group 1) and closing (group 2) tags of the elements that are not page text.
+    private static let unread = Rx(#"(?i)<(?:(N)\b|/(N)\s*>)"#.replacingOccurrences(of: "N", with: "script|style|noscript|svg|head|nav|footer|form|iframe"))
+
+    /// The page without the elements that are not page text, each up to the next closing tag of its name. One that is never closed stays.
+    /// One pass from the end finds the closing tags: looking ahead from every opening tag took hours on a broken page.
+    private static func readable(_ html: String) -> String {
+        let tags = unread.all(html), text = unread.split(html)       // text[i] stands before tags[i]
+        var closing: [String: Int] = [:], end = [Int?](repeating: nil, count: tags.count)
+        for i in tags.indices.reversed() {
+            if tags[i][1].isEmpty { closing[tags[i][2].lowercased()] = i } else { end[i] = closing[tags[i][1].lowercased()] }
+        }
+        var out = text[0], i = 0
+        while i < tags.count {
+            out += end[i] == nil ? tags[i][0] : " "
+            i = (end[i] ?? i) + 1
+            out += text[i]
+        }
+        return out
+    }
+
+    /// `rule.sub` up to the last `end` in `s`. Every match of `rule` ends with `end`, so none lies beyond, and no opening there searches for it.
+    private static func sub(_ rule: String, endingWith end: String, _ s: String, _ replacement: String) -> String {
+        guard let last = s.range(of: end, options: [.backwards, .literal]) else { return s }
+        return Rx(rule).sub(String(s[..<last.upperBound]), replacement) + s[last.upperBound...]
+    }
 
     @_spi(Internal) public static func plain(_ html: String) -> String {
-        var s = Rx(#"(?is)<(script|style|noscript|svg|head|nav|footer|form|iframe)\b.*?</\1\s*>"#).sub(html, " ")
-        s = Rx(#"(?s)<!--.*?-->"#).sub(s, " ")
-        s = Rx(#"(?i)<(br|/p|/div|/li|/tr|/h[1-6]|/section|/article|/pre)\b[^>]*>"#).sub(s, "\n")
-        s = Rx(#"(?i)<h[1-6]\b[^>]*>"#).sub(s, "\n# ")
-        s = Rx(#"(?i)<li\b[^>]*>"#).sub(s, "- ")
-        s = Rx("(?s)<[^>]+>").sub(s, "")
+        var s = sub(#"(?s)<!--.*?-->"#, endingWith: "-->", readable(html), " ")
+        s = sub(#"(?i)<(br|/p|/div|/li|/tr|/h[1-6]|/section|/article|/pre)\b[^>]*>"#, endingWith: ">", s, "\n")
+        s = sub(#"(?i)<h[1-6]\b[^>]*>"#, endingWith: ">", s, "\n# ")
+        s = sub(#"(?i)<li\b[^>]*>"#, endingWith: ">", s, "- ")
+        s = sub("<[^>]+>", endingWith: ">", s, "")
         for (k, v) in entities { s = s.replacingOccurrences(of: k, with: v) }
         s = Rx(#"[ \t\r\f]+"#).sub(s, " ")
         return Rx(#"\n[ \n]*\n"#).sub(Rx(#" ?\n ?"#).sub(s, "\n"), "\n\n").trimmed
@@ -62,11 +132,11 @@ public final class WebTools: Sendable {
     /// A page as text, `max` characters from `offset`.
     public func fetch(_ url: String, offset: Int = 0, max: Int = 6000) throws -> String {
         let u = try Self.check(url)
-        let (status, data) = try fetcher(u.absoluteString)
+        let (status, data) = try Self.agentPage.withValue(true) { try fetcher(u.absoluteString) }
         guard (200..<300).contains(status) else { return "FAIL: HTTP \(status) for \(u.host ?? "")" }
-        guard let raw = String(data: data.prefix(3_000_000), encoding: .utf8) ?? String(data: data.prefix(3_000_000), encoding: .isoLatin1) else {
-            return "FAIL: the page is not text"
-        }
+        let page = data.prefix(Self.maxPage), cut = data.count >= Self.maxPage ? 3 : 0       // the limit can cut a character of up to 4 bytes
+        let utf8 = (0...cut).lazy.compactMap { String(data: page.dropLast($0), encoding: .utf8) }.first
+        guard let raw = utf8 ?? (page.contains(0) ? nil : String(data: page, encoding: .isoLatin1)) else { return "FAIL: the page is not text" }
         let text = raw.range(of: "<[a-zA-Z!]", options: .regularExpression) != nil ? Self.plain(raw) : raw
         let from = Swift.max(0, min(offset, text.count)), n = Swift.max(200, min(max, 20_000))
         let part = String(text.dropFirst(from).prefix(n))

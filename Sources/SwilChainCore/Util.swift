@@ -498,6 +498,49 @@ public struct Rx: Sendable {
                                timeout: Double = 30) throws -> (status: Int, data: Data) {
         try Blocking.wait { try await request(url, method: method, headers: headers, body: body, timeout: timeout) }
     }
+
+    /// Downloads a page nobody vouches for, from a plain thread: its first `limit` bytes, within `timeout` seconds in all, however
+    /// slowly they come. `allow` is asked about the URL and about each redirect before it is requested. What it throws ends the download.
+    @available(*, noasync)
+    @_spi(Internal) public static func page(_ url: String, headers: [String: String], timeout: Double, limit: Int,
+                               allow: @escaping @Sendable (URL) throws -> Void) throws -> (status: Int, data: Data) {
+        guard let u = URL(string: url) else { throw SwilError.value("bad URL \(url)") }
+        try allow(u)
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForResource = timeout                 // a request's own timeout starts again with every byte
+        var req = URLRequest(url: u, timeoutInterval: timeout)
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let session = URLSession(configuration: config), redirects = Redirects(allow), request = req
+        defer { session.invalidateAndCancel() }
+        return try Blocking.wait {
+            do {
+                let (bytes, response) = try await session.bytes(for: request, delegate: redirects)
+                if let refusal = redirects.refusal { throw refusal }
+                var data = Data()
+                for try await byte in bytes.prefix(limit) { data.append(byte) }
+                return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
+            } catch { throw redirects.refusal ?? SwilError.transport(error.localizedDescription) }
+        }
+    }
+
+    /// Follows the redirects of one download that `allow` lets through. It may block: each download has its own session and queue.
+    private final class Redirects: NSObject, URLSessionTaskDelegate, Sendable {
+        let allow: @Sendable (URL) throws -> Void
+        private let refused = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
+        var refusal: (any Error)? { refused.withLock { $0 } }
+        init(_ allow: @escaping @Sendable (URL) throws -> Void) { self.allow = allow }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            do {
+                if let url = request.url { try allow(url) }
+                completionHandler(request)
+            } catch {
+                refused.withLock { $0 = error }
+                completionHandler(nil)
+            }
+        }
+    }
 }
 
 extension Process {

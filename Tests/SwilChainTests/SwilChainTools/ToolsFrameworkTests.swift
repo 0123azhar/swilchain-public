@@ -1,4 +1,6 @@
-@_spi(Internal) import SwilChainTools
+@_spi(Internal) import SwilChainCore
+@_spi(Internal) import SwilChainHTTP
+@testable @_spi(Internal) import SwilChainTools
 import XCTest
 
 /// fw/05-tools: SwilChainTools stands alone. Tools are values in a registry with one dispatch path, and the file, terminal and web
@@ -55,6 +57,75 @@ final class ToolsFrameworkTests: Base {
         XCTAssertTrue(try web.search("a b").hasPrefix("FAIL: no results"))
         XCTAssertEqual(asked.v, ["https://example.com/", "https://s.example.com/?q=a%20b"])
         XCTAssertThrowsError(try web.fetch("http://10.0.0.1/"))
+    }
+
+    // The check read only how the host was spelled, so another spelling of 127.0.0.1, or a name for it, reached servers on this Mac.
+    func testWebFetchReachesNoLocalServerHoweverItIsSpelled() throws {
+        let hits = Locked(0)
+        let listener = try HTTPServer.listen(port: 0, queue: DispatchQueue(label: "tools.local")) { _ in
+            hits.withValue { $0 += 1 }
+            return .html("private")
+        }
+        defer { listener.cancel() }
+        let port = try XCTUnwrap(listener.port), web = WebTools(fetch: { try WebTools.httpFetch($0) })      // wrapped, as a host may do
+        for host in ["127.0.0.1", "0x7f.1", "0x7f.0.0.1", "127.0.0.0x1", "localhost.", "[::ffff:127.0.0.1]", "１２７.0.0.1"] {
+            XCTAssertThrowsError(try web.fetch("http://\(host):\(port)/"), host) {
+                XCTAssertEqual("\($0)", "local and private addresses are off limits", host)
+            }
+        }
+        XCTAssertEqual(hits.v, 0)
+        XCTAssertEqual(try WebTools.httpFetch("http://127.0.0.1:\(port)/").status, 200)        // the caller's own request is not restricted
+    }
+
+    func testLocalAddressRanges() throws {
+        func local(_ address: String) throws -> Bool {
+            var v4 = in_addr(), v6 = in6_addr()
+            if inet_pton(AF_INET, address, &v4) == 1 { return WebTools.isLocal(withUnsafeBytes(of: v4) { Array($0) }) }
+            XCTAssertEqual(inet_pton(AF_INET6, address, &v6), 1, address)
+            return WebTools.isLocal(withUnsafeBytes(of: v6) { Array($0) })
+        }
+        for address in ["0.0.0.0", "10.1.2.3", "100.64.0.1", "100.127.255.255", "127.0.0.1", "127.255.255.254", "169.254.169.254", "172.16.0.1", "172.31.255.255",
+                        "192.168.1.1", "224.0.0.251", "255.255.255.255", "::", "::1", "::ffff:192.168.1.1", "64:ff9b::10.0.0.1", "fe80::1", "fd12::1", "fc00::1", "ff02::fb"] {
+            XCTAssertTrue(try local(address), address)
+        }
+        for address in ["1.1.1.1", "9.255.255.255", "11.0.0.1", "100.63.255.255", "100.128.0.1", "126.255.255.255", "128.0.0.1", "169.253.1.1", "172.15.0.1", "172.32.0.1",
+                        "192.167.1.1", "192.169.1.1", "198.18.0.1", "223.255.255.255", "::ffff:1.1.1.1", "64:ff9b::1.1.1.1", "2606:4700:4700::1111", "2001:db8::1"] {
+            XCTAssertFalse(try local(address), address)
+        }
+    }
+
+    // Every opening tag searched the rest of the page for an end that was not there: 100 KB of "<nav>" took 23 s and nothing could
+    // stop it, so a page near the 3 MB limit held the agent for hours.
+    func testABrokenPageTakesNoLongerThanAnyOther() throws {
+        for piece in ["<nav>", "<!--", "<", "<script ", "<br ", "</nav ", "<form></nav>"] {
+            let page = Data(("<p>Hello</p>" + String(repeating: piece, count: 60_000 / piece.count)).utf8), t0 = now()
+            let text = try WebTools(fetch: { _ in (200, page) }).fetch("https://example.com/")
+            XCTAssertLessThan(now() - t0, 3, piece)
+            XCTAssertTrue(text.contains("Hello"), "\(piece): \(text.cut(200))")
+        }
+    }
+
+    func testPageTextDropsWhatNobodyReadsAndDecodesOnce() {
+        let page = """
+        <html><HEAD><title>t</title><script>if (a < b) { x = "</p>" }</script></HEAD><body><header>Top</header><nav>menu <form>f</form></nav>
+        <!-- <p>old</p> --><h2 class="x">Saving</h2><p>One &amp;lt;tag&amp;gt; &lt;b&gt;</p><ul><li>a<li>b</ul><svg><path/></svg >a > b<iframe>never closed
+        """
+        XCTAssertEqual(WebTools.plain(page), "Top\n\n# Saving\nOne &lt;tag&gt; <b>\n- a- b a > bnever closed")
+    }
+
+    // The limit cut a page inside a character, and the whole page was then read as Latin-1.
+    func testALongPageCutInsideACharacterKeepsItsText() throws {
+        let page = Data(("x" + String(repeating: "é", count: 1_600_000)).utf8)
+        let text = try WebTools(fetch: { _ in (200, page) }).fetch("https://example.com/", max: 200)
+        XCTAssertTrue(text.hasSuffix("\nx" + String(repeating: "é", count: 199)), String(text.suffix(40)))
+    }
+
+    // Latin-1 accepts any bytes, so a PDF or an image came back as "OK" with thousands of characters of noise.
+    func testAFileThatIsNotTextIsAFailure() throws {
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52])
+        XCTAssertEqual(try WebTools(fetch: { _ in (200, png) }).fetch("https://example.com/logo.png"), "FAIL: the page is not text")
+        let latin1 = try WebTools(fetch: { _ in (200, Data([0x63, 0x61, 0x66, 0xE9])) }).fetch("https://example.com/")
+        XCTAssertTrue(latin1.hasSuffix("\ncafé"), latin1)
     }
 
     func testTerminalLogsThroughItsInjectedSink() throws {
