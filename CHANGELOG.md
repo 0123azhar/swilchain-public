@@ -6,6 +6,11 @@ More promises of the documentation that the code did not keep. Each fix has a te
 
 ### Fixed
 
+Agents
+
+- A `Blackboard` note about a folder, or about a file that cannot be read, no longer costs all the others. None was stored, and
+  none was handed on.
+
 Safety
 
 - `Redactor.standard`, and with it `RedactingGuardrail`, the terminal, the web tools and the traces, hides a private key to its
