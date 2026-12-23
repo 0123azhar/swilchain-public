@@ -10,6 +10,8 @@ Agents
 
 - A `Blackboard` note about a folder, or about a file that cannot be read, no longer costs all the others. None was stored, and
   none was handed on.
+- A `ClaudeCodeBackend` run that the CLI ended early (`error_max_turns`, `error_during_execution`) has failed. It counted as a run
+  that answered with an empty text.
 
 Safety
 

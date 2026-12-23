@@ -102,6 +102,20 @@ final class BackendsTests: XCTestCase {
         XCTAssertEqual(host.signals.last, "throttled c")
     }
 
+    // The CLI names a run that broke off in `subtype`, with `is_error` false and no result. It passed for a run that had nothing to say.
+    func testAClaudeRunThatBrokeOffIsAFailure() throws {
+        let host = FakeHost(), claude = ClaudeCodeBackend(name: "c", host: host)
+        for (line, why) in [(#"{"type":"result","subtype":"error_max_turns","is_error":false,"session_id":"S"}"#, "error_max_turns"),
+                            (#"{"type":"result","subtype":"error_during_execution","is_error":false,"errors":["tool crashed","gave up"]}"#, "tool crashed; gave up")] {
+            host.lines = [line]
+            let r = try claude.run(RunSpec(prompt: "p", cwd: "/tmp"), onSession: nil)
+            XCTAssertFalse(r.ok, why)
+            XCTAssertEqual(r.error, why)
+        }
+        host.lines = [#"{"type":"result","subtype":"success","is_error":false,"result":""}"#]
+        XCTAssertTrue(try claude.run(RunSpec(prompt: "p", cwd: "/tmp"), onSession: nil).ok)
+    }
+
     func testRetryingReadsItsLimitsFromTheHost() throws {
         let host = FakeHost()
         host.settingsValue.retry = (1, 3, 60)
