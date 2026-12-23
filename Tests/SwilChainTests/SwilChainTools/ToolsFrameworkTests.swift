@@ -92,6 +92,17 @@ final class ToolsFrameworkTests: Base {
         }
     }
 
+    // A line over the limit ended in the middle, and nothing said so: a model edits what it takes for the whole line.
+    func testALineThatIsCutSaysSo() throws {
+        let long = String(repeating: "a", count: 1_000)
+        try Files.write(Files.join(tmp, "a.txt"), long + "\nb\n" + long.cut(400) + "\n")
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: tmp)))
+        XCTAssertEqual(try reg.invoke("file_read", ["path": "a.txt"]),
+                       "OK: a.txt lines 1-3 of 3\n1\t\(long.cut(400)) … cut, 600 more characters\n2\tb\n3\t\(long.cut(400))")
+        let hit = try reg.invoke("file_search", ["pattern": "^a", "glob": "a.txt"]).lines.dropFirst().first ?? ""
+        XCTAssertTrue(hit.hasSuffix("a … cut, \("./a.txt:1:".count + 1_000 - 260) more characters"), hit)
+    }
+
     // The check took a new file behind a link for a file beside the link, and the write followed it: out of the folder, or into .git.
     func testALinkLeadsNoToolOutOfTheWorkspace() throws {
         let root = Files.join(tmp, "app"), outside = Files.join(tmp, "outside"), hooks = Files.join(root, ".git/hooks")

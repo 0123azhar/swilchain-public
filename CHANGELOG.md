@@ -12,6 +12,11 @@ Safety
   end and a bearer token with "+", "/", "~" or "=" in it as a whole. It hid the first line of a key and left the key itself. It
   also knows GitHub's fine-grained tokens and Google's API keys.
 
+Tools and retrieval
+
+- `file_read` and `file_search` say how much of a long line they left out. A line over 400 characters, or 260 in a search, just
+  ended, and the model took what it saw for all of it.
+
 ## 0.4.2
 
 This release keeps promises that the documentation already made. Each fix has a test that fails on 0.4.1.

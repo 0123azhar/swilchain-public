@@ -24,9 +24,12 @@ public enum AgentFiles: Sendable {
         let from = max(1, min(offset, all.count + 1)), n = max(1, min(limit, maxRead)), to = min(all.count, from + n - 1)
         if all.isEmpty { return "OK: \(rel) is empty" }
         guard from <= all.count else { return "FAIL: \(rel) has \(all.count) lines" }
-        let body = (from...to).map { "\($0)\t\(all[$0 - 1].cut(400))" }.joined(separator: "\n")
+        let body = (from...to).map { "\($0)\t\(line(all[$0 - 1], 400))" }.joined(separator: "\n")
         return "OK: \(rel) lines \(from)-\(to) of \(all.count)" + (to < all.count ? " (offset=\(to + 1) for more)" : "") + "\n" + body
     }
+
+    /// At most `n` characters of a line. A longer one says how much is missing: a model must not take a part for the whole.
+    static func line(_ s: String, _ n: Int) -> String { s.count <= n ? s : "\(s.cut(n)) … cut, \(s.count - n) more characters" }
 
     @_spi(Internal) public static func write(_ full: String, _ rel: String, _ content: String) throws -> String {
         if Files.isDir(full) { throw SwilError.value("\(rel) is a folder") }
@@ -128,7 +131,7 @@ public enum AgentFiles: Sendable {
         let hits = r.out.lines.filter { !$0.isEmpty }, n = max(1, min(limit, 200))
         let files = Set(hits.map { $0.split(separator: ":").first.map(String.init) ?? "" }).count
         return "OK: \(hits.count) matches in \(files) files" + (hits.count > n ? " (first \(n); narrow with path or glob)" : "") + "\n"
-            + hits.prefix(n).map { $0.cut(260) }.joined(separator: "\n")
+            + hits.prefix(n).map { line($0, 260) }.joined(separator: "\n")
     }
     /// file_read, file_list, file_search, file_write and file_edit inside `ws`.
     public static func tools(_ ws: Workspace) -> [FunctionTool] {
