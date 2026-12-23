@@ -60,13 +60,30 @@ public enum AgentFiles: Sendable {
         try edit(full, rel, [(old, new, all)])
     }
 
-    @_spi(Internal) public static func isRepo(_ root: String) -> Bool { Files.exists(Files.join(root, ".git")) }
+    /// Whether git can tell which files under `root` to leave out: the folder is a repository, or it lies in one that would not ignore a
+    /// new file in it, and holds no other repository, whose files git would not name.
+    @_spi(Internal) public static func isRepo(_ root: String) -> Bool {
+        var dir = root
+        while !Files.exists(Files.join(dir, ".git")) {
+            let parent = (dir as NSString).deletingLastPathComponent
+            if parent == dir || parent.isEmpty { return false }
+            dir = parent
+        }
+        func git(_ args: String...) -> ShResult { Sh.run(["git", "-C", root] + args, timeout: 10) }
+        if dir == root { return true }
+        guard git("check-ignore", "-q", "--no-index", "a new file").code == 1 else { return false }
+        let new = git("ls-files", "-o", "--exclude-standard", "-z"), known = git("ls-files", "-s", "-z")
+        return new.ok && known.ok && !new.out.components(separatedBy: "\0").contains { $0.hasSuffix("/") }        // "name/" is a repository
+            && !known.out.components(separatedBy: "\0").contains { $0.hasPrefix("160000 ") }                      // and so is this, a submodule
+    }
 
     /// Files under `rel` (git-ignored ones left out), optionally filtered by a glob (`*.swift`, `App/**/*View.swift`).
     @_spi(Internal) public static func list(_ root: String, _ rel: String, glob: String = "", limit: Int = 200) -> String {
         var files: [String]
         if isRepo(root) {
-            files = Sh.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z", "--", rel]).out.components(separatedBy: "\0").filter { !$0.isEmpty }
+            let r = Sh.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z", "--", rel])
+            if !r.ok { return "FAIL: \(r.err.trimmed.cut(300))" }
+            files = r.out.components(separatedBy: "\0").filter { !$0.isEmpty }
         } else {
             let base = rel == "." ? root : Files.join(root, rel)
             files = (FileManager.default.enumerator(atPath: base)?.compactMap { $0 as? String } ?? [])
@@ -98,14 +115,16 @@ public enum AgentFiles: Sendable {
         if pattern.isEmpty { return "FAIL: empty pattern" }
         var r: ShResult
         if isRepo(root) {
-            var args = ["git", "-C", root, "grep", "-n", "-I", "--untracked", "-E"] + (ignoreCase ? ["-i"] : []) + ["-e", pattern, "--"]
+            // git quotes a path with letters outside ASCII unless told otherwise, and no file tool takes such a path back.
+            var args = ["git", "-C", root, "-c", "core.quotePath=false", "grep", "-n", "-I", "--untracked", "-E"] + (ignoreCase ? ["-i"] : []) + ["-e", pattern, "--"]
             args.append(glob.isEmpty ? rel : ":(glob)" + (rel == "." ? "" : rel + "/") + (glob.contains("/") ? glob : "**/" + glob))
             r = Sh.run(args, timeout: 60)
         } else {
             r = Sh.run(["/usr/bin/grep", "-rnIE"] + (ignoreCase ? ["-i"] : []) + (glob.isEmpty ? [] : ["--include", glob]) + ["-e", pattern, rel], cwd: root, timeout: 60)
         }
-        if r.code == 1, r.out.isEmpty { return "OK: no matches" }
-        if r.code > 1 { return "FAIL: \(r.err.trimmed.cut(300))" }
+        let noGit = r.err.hasPrefix("xc")                        // xcrun or xcode-select: without developer tools `git` ends with 1, too
+        if r.code == 1, r.out.isEmpty, !noGit { return "OK: no matches" }
+        if r.code > 1 || noGit { return "FAIL: \(r.err.trimmed.cut(300))" }
         let hits = r.out.lines.filter { !$0.isEmpty }, n = max(1, min(limit, 200))
         let files = Set(hits.map { $0.split(separator: ":").first.map(String.init) ?? "" }).count
         return "OK: \(hits.count) matches in \(files) files" + (hits.count > n ? " (first \(n); narrow with path or glob)" : "") + "\n"
@@ -159,7 +178,7 @@ public struct Workspace: Sendable {
 
     /// Resolves tool paths under a root and applies an optional write authorization check.
     public init(root: String, checkWrite: @escaping @Sendable (String) throws -> Void = { _ in }) {
-        self.root = root
+        self.root = Files.resolve(root)
         self.checkWrite = checkWrite
     }
 

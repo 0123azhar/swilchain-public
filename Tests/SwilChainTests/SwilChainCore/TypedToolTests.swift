@@ -146,6 +146,23 @@ final class TypedToolTests: XCTestCase {
         XCTAssertEqual(long, "FAIL: city_name is 6 characters; at most 4")
     }
 
+    struct Booking: ToolArguments {
+        var rooms: [Room]
+        struct Room: ToolArguments { var from: Date, to: Date? }
+    }
+
+    // A date in another form was "arguments: Expected date string to be ISO8601-formatted.", which names none of the dates.
+    func testAWrongDateNamesItsField() throws {
+        let from: JSON = "2026-01-02T00:00:00Z"
+        XCTAssertEqual(try TypedTool<Booking>.decode(["rooms": [["from": from, "to": .null], ["from": "2026-01-02T01:00:00+01:00"]]]).rooms.map(\.from.timeIntervalSince1970),
+                       [1_767_312_000, 1_767_312_000])
+        for wrong: JSON in ["2026-01-05", "tomorrow", "", 1_767_312_000] {
+            XCTAssertThrowsError(try TypedTool<Booking>.decode(["rooms": [["from": from], ["from": from, "to": wrong]]])) {
+                XCTAssertEqual("\($0)", "rooms[1].to: expected an ISO 8601 date and time, such as 2026-01-31T09:30:00Z")
+            }
+        }
+    }
+
     struct Wide: ToolArguments {
         var a: Int64
         var z: Int

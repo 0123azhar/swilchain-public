@@ -80,8 +80,8 @@ public struct CodexBackend: SyncAgentBackend {
                 if let s = res.sessionId { onSession?(s) }
             case "turn.completed":
                 let u = m["usage"]
-                res.usage = ["input": .int(u["input_tokens"].int - u["cached_input_tokens"].int), "cached": .int(u["cached_input_tokens"].int),
-                             "output": .int(u["output_tokens"].int)]
+                let cached = u["cached_input_tokens"].optInt
+                res.setUsage(input: u["input_tokens"].optInt.map { $0 - (cached ?? 0) }, cached: cached, output: u["output_tokens"].optInt)
             case "turn.failed", "error":
                 if case .object = m["error"] { errs.append(m["error"]["message"].description) } else { errs.append(m["message"].str ?? m.dump()) }
             case "item.started":
@@ -141,8 +141,8 @@ public struct CodexBackend: SyncAgentBackend {
 
 // async main API
 extension CodexBackend {
-    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool.
+    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool. Cancelling the task stops it.
     public func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) async throws -> RunResult {
-        try await Blocking.run { try self.run(spec, onSession: onSession) }
+        try await Blocking.cancellable { try self.run(spec, onSession: onSession) }
     }
 }

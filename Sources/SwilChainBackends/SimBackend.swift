@@ -48,7 +48,7 @@ public struct SimBackend: SyncAgentBackend {
         }
         let end = now() + me["delay_s"].dbl
         while now() < end {
-            if try host.isCancelled(spec.workId) { throw SwilError.cancelled }
+            if try host.isCancelled(spec.workId) || Blocking.isCancelled() { throw SwilError.cancelled }
             usleep(50_000)
         }
         if me["fail_times"].int > 0 {
@@ -85,8 +85,8 @@ public struct SimBackend: SyncAgentBackend {
 
 // async main API
 extension SimBackend {
-    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool.
+    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool. Cancelling the task stops it.
     public func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) async throws -> RunResult {
-        try await Blocking.run { try self.run(spec, onSession: onSession) }
+        try await Blocking.cancellable { try self.run(spec, onSession: onSession) }
     }
 }

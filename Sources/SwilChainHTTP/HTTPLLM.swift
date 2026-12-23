@@ -4,6 +4,14 @@ import Security
 @_spi(Internal) import SwilChainCore
 
 /// An HTTP model adapter for Anthropic Messages and OpenAI-compatible Chat Completions.
+///
+/// An answer that a request limits with `outputSchema` arrives as a ``ContentPart/json(_:)`` part. The schema is sent in the form
+/// that providers enforce: objects allow no other keys, and for OpenAI an optional property is required and may be null. A dictionary
+/// has no such form, because its keys are not known beforehand.
+///
+/// Anthropic wants a limit for the output of every request, which includes the model's thinking. A request without `maxTokens` asks
+/// for 16,000 tokens there. A reply that reaches the limit inside a tool call throws `SwilError.runtime`, since the same request would
+/// end the same way. A conversation that opens with an answer gets the user message "…" in front, since Anthropic refuses it otherwise.
 public struct HTTPLLM: LLM {
     /// Selects the request and streaming response format.
     public enum API: String, Sendable {
@@ -26,6 +34,7 @@ public struct HTTPLLM: LLM {
         }
     }
 
+    static let anthropicMaxTokens = 16_000
     let api: API
     let model: String
     let endpoint: URL

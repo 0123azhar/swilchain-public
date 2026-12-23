@@ -91,21 +91,28 @@ public enum JSON: Equatable, Sendable {
         return out
     }
 
-    private func write(_ out: inout String, _ indent: Int?, _ level: Int) {
+    /// The same JSON for a person, a model or a guardrail to read: letters outside ASCII are themselves, not `\u` escapes.
+    @_spi(Internal) public func readable(indent: Int? = nil) -> String {
+        var out = ""
+        write(&out, indent, 0, readable: true)
+        return out
+    }
+
+    private func write(_ out: inout String, _ indent: Int?, _ level: Int, readable: Bool = false) {
         func nl(_ l: Int) { if let i = indent { out += "\n" + String(repeating: " ", count: i * l) } }
         switch self {
         case .null: out += "null"
         case .bool(let b): out += b ? "true" : "false"
         case .int(let i): out += String(i)
         case .double(let d): out += d.isNaN ? "NaN" : d.isInfinite ? (d < 0 ? "-Infinity" : "Infinity") : "\(d)"
-        case .string(let s): JSON.quote(s, &out)
+        case .string(let s): JSON.quote(s, &out, readable: readable)
         case .array(let a):
             if a.isEmpty { out += "[]"; return }
             out += "["
             for (n, v) in a.enumerated() {
                 if n > 0 { out += "," }
                 nl(level + 1)
-                v.write(&out, indent, level + 1)
+                v.write(&out, indent, level + 1, readable: readable)
             }
             nl(level)
             out += "]"
@@ -116,16 +123,16 @@ public enum JSON: Equatable, Sendable {
             for (n, k) in keys.enumerated() {
                 if n > 0 { out += "," }
                 nl(level + 1)
-                JSON.quote(k, &out)
+                JSON.quote(k, &out, readable: readable)
                 out += indent == nil ? ":" : ": "
-                o[k]!.write(&out, indent, level + 1)
+                o[k]!.write(&out, indent, level + 1, readable: readable)
             }
             nl(level)
             out += "}"
         }
     }
 
-    static func quote(_ s: String, _ out: inout String) {
+    static func quote(_ s: String, _ out: inout String, readable: Bool = false) {
         out += "\""
         for u in s.unicodeScalars {
             switch u.value {
@@ -137,6 +144,7 @@ public enum JSON: Equatable, Sendable {
             case 0x08: out += "\\b"
             case 0x0c: out += "\\f"
             case 0x20...0x7e: out.unicodeScalars.append(u)
+            case 0xa0... where readable && u.value != 0x2028 && u.value != 0x2029: out.unicodeScalars.append(u)   // those two break lines
             case 0x10000...:
                 let v = u.value - 0x10000
                 out += String(format: "\\u%04x\\u%04x", 0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff))

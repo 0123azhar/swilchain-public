@@ -1,6 +1,6 @@
 // A generic async agent on one backend. Each turn runs inside one "agent" span and resumes the thread's backend session (from
 // ConversationMemory) unless the input asks for a fresh start. A synchronous backend's turns run one at a time on `queue`, off the
-// cooperative pool; an async backend's `run` is awaited.
+// cooperative pool; an async backend's `run` is awaited. Cancelling a turn stops its CLI.
 import Foundation
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainBackends
@@ -25,6 +25,8 @@ public actor BackendAgent: Agent {
         self.queue = queue
     }
 
+    /// One turn. A run that failed throws its error. A cancelled turn throws `CancellationError`: a CLI at work is ended, and a turn that
+    /// waits for the one before it does not start. Neither adds anything to the memory.
     public func respond(_ input: AgentInput) async throws -> AgentOutput {
         // A backend run is opaque to capture: its turn, the boundary and the backend's own attempt records, nothing inside.
         // The run's reported usage is the turn's cost, recorded once on its end (a failed run spent tokens too).
@@ -34,6 +36,7 @@ public actor BackendAgent: Agent {
             let engine = backend.name, scope = cap?.backend(engine), asked = now()
             let r = try await run(input, asked: asked, capture: scope)
             if cap != nil { usage = CaptureUsage(r) }
+            try Task.checkCancellation()               // a run that finished after the cancellation does not complete the turn
             guard r.ok else { throw SwilError.runtime(r.error.isEmpty ? "\(engine) run failed" : r.error) }
             if let m = memory {
                 try await m.append(input.thread, [ChatTurn(role: "user", text: input.text, at: asked), ChatTurn(role: "assistant", text: r.text, at: now())])
@@ -58,7 +61,7 @@ public actor BackendAgent: Agent {
         let backend = self.backend, tracer = self.tracer, name = self.name, run = spec
         let attrs = SpanAttributes(run: run.workId, scope: run.project, provider: engine, model: run.model)
         if let sync = backend as? any SyncAgentBackend, let tracer = tracer as? any SyncTracer {
-            return try await Blocking.run(on: queue) { try tracer.with("agent", name, attrs) { try sync.run(run, onSession: nil) } }
+            return try await Blocking.cancellable(on: queue) { try tracer.with("agent", name, attrs) { try sync.run(run, onSession: nil) } }
         }
         return try await tracer.with("agent", name, attrs) { try await backend.run(run, onSession: nil) }
     }

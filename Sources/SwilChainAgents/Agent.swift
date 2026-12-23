@@ -3,7 +3,8 @@
 import Foundation
 @_spi(Internal) import SwilChainCore
 
-/// One turn in a named agent conversation.
+/// One turn in a named agent conversation. An agent that wraps another hands on the input that it got, with its own changes, and does
+/// not build a new one: a host such as `A2AServer` says more about a turn than the initializer takes.
 public struct AgentInput: Sendable {
     /// The user's message for this turn.
     public var text: String
@@ -11,8 +12,10 @@ public struct AgentInput: Sendable {
     public var thread: String
     /// Optional structured input accompanying the text.
     public var data: JSON? = nil
-    /// Whether to begin with a fresh conversation context.
+    /// Whether the conversation starts over with this turn. Later turns of the thread continue from here.
     public var fresh = false
+    /// Set with `fresh` when this turn alone does without the earlier conversation: later turns of the thread see all of it.
+    @_spi(Internal) public var onlyThisTurn = false
 
     /// Builds a turn for the given conversation.
     public init(text: String, thread: String, data: JSON? = nil, fresh: Bool = false) {
@@ -40,6 +43,15 @@ public struct AgentOutput: Sendable {
         self.data = data
         self.sessionId = sessionId
         self.engine = engine
+    }
+}
+
+extension AgentOutput {
+    /// The reply as another agent reads it. An answer that the provider cut off (`ToolAgent` says so in `data`) ends in a line that
+    /// says so.
+    @_spi(Internal) public var passedOn: String {
+        guard let data, data["steps"].optInt != nil, let why = data["stopped"].str else { return text }
+        return text + "\n... cut off here (\(why)): the answer is not complete"
     }
 }
 

@@ -18,7 +18,7 @@ public enum GuardrailStage: String, Sendable, CaseIterable {
 
 /// What a guardrail is asked to check.
 public enum GuardrailCheck: Sendable {
-    /// The user's input text.
+    /// The user's input text, or the data that came with it as JSON text: each is a check of its own.
     case input(String)
     /// A tool call the model requested.
     case toolCall(ToolCall)
@@ -41,7 +41,7 @@ public enum GuardrailCheck: Sendable {
     public var text: String {
         switch self {
         case .input(let s), .output(let s), .toolResult(_, let s): s
-        case .toolCall(let c): c.arguments.dump()
+        case .toolCall(let c): c.arguments.readable()
         }
     }
 }

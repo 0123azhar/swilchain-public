@@ -442,7 +442,8 @@ extension CaptureArtifact {
     }
 
     /// What `id` cost. For a turn: its own model responses, or its backend run's reported total (nested turns only with
-    /// `includingNested`), and its elapsed time.
+    /// `includingNested`), and its elapsed time. A model call that broke off, and a backend run that ended without a total, report no
+    /// tokens: the turn is then `partial`, and its counts are nil when nothing else was reported.
     /// For a response or model attempt: that response's usage. For a tool request: its executions and the time to its result.
     /// For an execution: its own time.
     public func cost(_ id: CaptureEventID, includingNested: Bool = false) -> CaptureCost {
@@ -468,11 +469,12 @@ extension CaptureArtifact {
             responses += events(.turnEnded).filter { $0.usage != nil && $0.link(.endOf)?.target.map(turns.contains) == true }
             if let ended = end(id, .turnEnded) { c.elapsedNs = ended.atNs &- e.atNs } else { c.partial = true }
             if !evidence(turn: id).gaps.filter({ $0 != "open" }).isEmpty { c.partial = true }
-            if responses.isEmpty { c.inputTokens = 0; c.cachedTokens = 0; c.outputTokens = 0; c.costUsd = 0 }
+            if missesUsage(in: turns, delegated: includingNested) { c.partial = true }
+            else if responses.isEmpty { c.inputTokens = 0; c.cachedTokens = 0; c.outputTokens = 0; c.costUsd = 0 }
         case .modelResponded: responses = [e]
         case .modelRequested:
             responses = events(.modelResponded).filter { $0.link(.respondsTo)?.target == id }
-            if let r = responses.first { c.elapsedNs = r.atNs &- e.atNs }
+            if let r = responses.first { c.elapsedNs = r.atNs &- e.atNs } else { c.partial = true }
         case .toolRequested:
             c.executions = executions(of: id).count
             if let r = result(of: id) { c.elapsedNs = r.atNs &- e.atNs }
@@ -480,10 +482,9 @@ extension CaptureArtifact {
             c.executions = 1
             c.elapsedNs = end(id, .toolEnded)?.durationNs
         case .backendStarted:
-            if let ended = end(id, .backendEnded) {
-                c.elapsedNs = ended.durationNs
-                if let u = ended.usage { c.responses = 1; add(u, to: &c, first: true) }
-            }
+            let ended = end(id, .backendEnded)
+            c.elapsedNs = ended?.durationNs
+            if let u = ended?.usage { c.responses = 1; add(u, to: &c, first: true) } else { c.partial = true }
             return c
         default:
             if let d = e.durationNs { c.elapsedNs = d }
@@ -497,6 +498,24 @@ extension CaptureArtifact {
             }
         }
         return c
+    }
+
+    /// Whether some work in these turns may have cost tokens that no event reports: a model call without a response, a backend run
+    /// without a total, an attempt of one without counts or, for a cost that counts `delegated` work, another agent that recorded nothing.
+    func missesUsage(in turns: Set<CaptureEventID>, delegated: Bool) -> Bool {
+        let answered = Set(events(.modelResponded).compactMap { $0.link(.respondsTo)?.target })
+        let metered = Set(events(.turnEnded).filter { $0.usage != nil }.compactMap { $0.link(.endOf)?.target })
+        let recorded = Set(events(.turnStarted).compactMap { $0.link(.calledBy)?.target })
+        return events.contains { e in
+            guard let turn = e.turn, turns.contains(turn) else { return false }
+            switch e.kind {
+            case .modelRequested: return !answered.contains(e.id)
+            case .opaqueBoundary: return !metered.contains(turn)
+            case .backendEnded: return e.usage?.inputTokens == nil || e.usage?.outputTokens == nil   // the run's total leaves the attempt out
+            case .toolStarted: return delegated && e.delegates == true && !recorded.contains(e.id)
+            default: return false
+            }
+        }
     }
 
     /// Adds one response's usage: a count unavailable in some responses but not others makes the total partial.

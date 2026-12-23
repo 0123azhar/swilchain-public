@@ -126,8 +126,9 @@ public protocol BackendHost: AnyObject, Sendable {
 }
 
 extension SyncAgentBackend {
-    /// Async entry point: runs the synchronous turn on `queue`, off the cooperative pool.
+    /// Async entry point: runs the synchronous turn on `queue`, off the cooperative pool. Cancelling the task stops it: a turn that
+    /// waits for the queue does not start, and a CLI that the host runs through `CLIStream.run` is ended.
     public func run(_ spec: RunSpec, queue: DispatchQueue, onSession: (@Sendable (String) -> Void)? = nil) async throws -> RunResult {
-        try await Blocking.run(on: queue) { try self.run(spec, onSession: onSession) }
+        try await Blocking.cancellable(on: queue) { try self.run(spec, onSession: onSession) }
     }
 }

@@ -5,7 +5,7 @@
 import Foundation
 @_spi(Internal) import SwilChainCore
 
-/// Another agent as a tool: `message` in, the agent's reply out.
+/// Another agent as a tool: `message` in, the agent's whole reply out.
 public struct AgentTool: Tool {
     /// The agent that answers.
     public let agent: any Agent
@@ -39,10 +39,12 @@ public struct AgentTool: Tool {
         let thread = caller.map { "\($0.thread)/\(agent.name)" } ?? agent.name
         do {
             let out = try await agent.respond(AgentInput(text: a["message"].s, thread: thread))
-            return ToolDispatch.fmt(true, name, J(out.text))
+            return ToolDispatch.answer(name, out.passedOn)
         } catch { return ToolDispatch.fmt(false, "\(name): \(error)") }
     }
 }
+
+@_spi(Internal) extension AgentTool: DelegatingTool {}
 
 /// Another agent that the model can delegate to, offered as an ``AgentTool``.
 public struct SubAgent: AgentComponent {

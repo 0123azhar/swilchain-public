@@ -31,6 +31,159 @@ final class ToolsFrameworkTests: Base {
         XCTAssertTrue(Glob.rx("App/**/*View.swift").test("App/A/B/MainView.swift"))
     }
 
+    // A path that a search or a list gives can be read. A folder inside a repository leaves out what git ignores, as a repository does; one
+    // that git ignores as a whole still shows its files.
+    func testFilesAreFoundUnderTheirNamesInAnyFolderOfARepository() throws {
+        let repo = Files.join(tmp, "repo")
+        XCTAssertEqual(Sh.run(["git", "init", "-q", repo]).code, 0)
+        try Files.write(Files.join(repo, ".gitignore"), "build/\n*.log\n")
+        for folder in ["", "packages/app", "build/copy"] {
+            let root = Files.join(repo, folder)
+            try Files.write(Files.join(root, "Übersicht.swift"), "let größe = 1\n")
+            try Files.write(Files.join(root, "debug.log"), "größe\n")
+        }
+        func answers(_ folder: String) throws -> [String] {
+            let reg = ToolRegistry(AgentFiles.tools(Workspace(root: Files.join(repo, folder)))), glob: JSON = ["pattern": "größe", "glob": "*.swift"]
+            return [try reg.invoke("file_list", ["path": ""]), try reg.invoke("file_search", glob), try reg.invoke("file_read", ["path": "Übersicht.swift"])]
+        }
+        let app = try answers("packages/app"), copy = try answers("build/copy"), found = "OK: 1 matches in 1 files\nÜbersicht.swift:1:let größe = 1"
+        XCTAssertEqual(app, ["OK: 1 files\nÜbersicht.swift", found, "OK: Übersicht.swift lines 1-1 of 1\n1\tlet größe = 1"])
+        XCTAssertEqual(copy[0], "OK: 2 files\ndebug.log\nÜbersicht.swift")
+        XCTAssertEqual(copy[1].replacingOccurrences(of: "./", with: ""), found)
+        XCTAssertEqual(try answers("")[1], "OK: 2 matches in 2 files\npackages/app/Übersicht.swift:1:let größe = 1\nÜbersicht.swift:1:let größe = 1")
+    }
+
+    // A repository can keep nothing of a folder but a placeholder, or not know it at all. git then names none of the files in it.
+    func testAFolderThatItsRepositoryDoesNotTrackShowsItsFiles() throws {
+        let repo = Files.join(tmp, "repo")
+        func git(_ folder: String, _ args: String...) {
+            let quiet = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+            XCTAssertEqual(Sh.run(["git", "-C", folder] + quiet + args).code, 0, "\(args)")
+        }
+        try Files.write(Files.join(repo, "data/.gitkeep"), "")
+        try Files.write(Files.join(repo, ".gitignore"), "data/*\n!data/.gitkeep\n")
+        git(repo, "init", "-q"); git(repo, "add", "."); git(repo, "commit", "-q", "-m", "x")
+        let data = ToolRegistry(AgentFiles.tools(Workspace(root: Files.join(repo, "data"))))
+        XCTAssertEqual(try data.invoke("file_write", ["path": "notes.md", "content": "hello"]), "OK: created notes.md (1 lines)")
+        XCTAssertEqual(try data.invoke("file_list", ["path": ""]), "OK: 2 files\n.gitkeep\nnotes.md")
+        XCTAssertTrue(try data.invoke("file_search", ["pattern": "hello"]).hasSuffix("notes.md:1:hello"))
+
+        let work = Files.join(repo, "work"), inner = Files.join(work, "app")                // holds a repository of its own
+        try Files.write(Files.join(inner, "main.swift"), "hello\n")
+        git(inner, "init", "-q"); git(inner, "commit", "-q", "--allow-empty", "-m", "x")
+        let above = ToolRegistry(AgentFiles.tools(Workspace(root: work)))
+        for tracked in ["", "work/notes.md", "work/app"] {                                  // nothing of it, a file beside that one, and that one as a submodule
+            if tracked == "work/notes.md" { try Files.write(Files.join(repo, tracked), "") }
+            if !tracked.isEmpty { git(repo, "add", tracked); git(repo, "commit", "-q", "-m", "x") }
+            XCTAssertEqual(try above.invoke("file_list", ["path": "", "glob": "*.swift"]), "OK: 1 files\napp/main.swift", tracked)
+            XCTAssertTrue(try above.invoke("file_search", ["pattern": "hello", "glob": "*.swift"]).hasSuffix("app/main.swift:1:hello"), tracked)
+        }
+    }
+
+    // Without an answer from git, "no files" and "no matches" would say what nobody knows.
+    func testAListOrSearchThatFailsSaysSo() throws {
+        try Files.write(Files.join(tmp, "a.txt"), "hello\n")
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: tmp)))
+        XCTAssertEqual(try reg.invoke("file_search", ["pattern": "a\0b"]), "FAIL: /usr/bin/grep: an argument holds a zero byte")
+        try Files.write(Files.join(tmp, ".git"), "gitdir: \(tmp)/gone\n")
+        for (tool, args) in [("file_list", ["path": ""]), ("file_search", ["pattern": "hello"])] as [(String, JSON)] {
+            let answer = try reg.invoke(tool, args)
+            XCTAssertTrue(answer.hasPrefix("FAIL: fatal: "), answer)                        // the rest is git's wording, which differs by version
+        }
+    }
+
+    // The check took a new file behind a link for a file beside the link, and the write followed it: out of the folder, or into .git.
+    func testALinkLeadsNoToolOutOfTheWorkspace() throws {
+        let root = Files.join(tmp, "app"), outside = Files.join(tmp, "outside"), hooks = Files.join(root, ".git/hooks")
+        for d in [Files.join(root, "docs/deep"), hooks, outside] { try Files.mkdir(d) }
+        for (link, target) in [("out", outside), ("soon.md", "../../outside/soon.md"), ("hooks", "../.git/hooks"), ("in", "deep")] {
+            try FileManager.default.createSymbolicLink(atPath: Files.join(root, "docs", link), withDestinationPath: target)
+        }
+        let asked = Locked<[String]>([])
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: root) { asked.v.append($0) }))
+        for (path, why) in [("docs/out/new.md", "path escapes the repository"), ("docs/out/a/b/new.md", "path escapes the repository"),
+                            ("docs/soon.md", "path escapes the repository"), ("docs/hooks/new", "git internals are off limits")] {
+            XCTAssertThrowsError(try reg.invoke("file_write", ["path": J(path), "content": "x"]), path) { XCTAssertEqual("\($0)", why, path) }
+        }
+        XCTAssertEqual([Files.ls(outside), Files.ls(hooks), asked.v], [[], [], []])
+        // a link within the folder works, and the write scope is asked about the real place
+        XCTAssertEqual(try reg.invoke("file_write", ["path": "docs/in/a/new.md", "content": "x"]), "OK: created docs/deep/a/new.md (1 lines)")
+        XCTAssertEqual(asked.v, ["docs/deep/a/new.md"])
+    }
+
+    // The way of a link can lead through something missing, back up, and over many other links. What it leads to in the end counts.
+    func testALinkIsFollowedToItsEnd() throws {
+        let root = Files.join(tmp, "app"), outside = Files.join(tmp, "outside"), git = Files.join(root, ".git")
+        for d in [Files.join(root, "p"), git, outside] { try Files.mkdir(d) }
+        try Files.write(Files.join(outside, "secret.txt"), "the secret")
+        let chain = (1..<40).map { ("c\($0)", "c\($0 + 1)") } + [("c40", "../outside/new.txt")]
+        for (link, target) in chain + [("a", "missing/../p"), ("p/leak", "../../outside/secret.txt"), ("p/out", "../../outside"), ("p/g", "../.git"),
+                                       ("\u{301}x", "../outside"), ("round", "about"), ("about", "round")] {
+            try FileManager.default.createSymbolicLink(atPath: Files.join(root, link), withDestinationPath: target)
+        }
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: root)))
+        for path in ["a/leak", "p/leak", "c1"] {
+            XCTAssertThrowsError(try reg.invoke("file_read", ["path": J(path)]), path) { XCTAssertEqual("\($0)", "path escapes the repository", path) }
+        }
+        for (path, why) in [("c1", "path escapes the repository"), ("a/out/new.md", "path escapes the repository"), ("\u{301}x/new.md", "path escapes the repository"),
+                            ("a/g/config", "git internals are off limits")] {
+            XCTAssertThrowsError(try reg.invoke("file_write", ["path": J(path), "content": "x"]), path) { XCTAssertEqual("\($0)", why, path) }
+        }
+        XCTAssertThrowsError(try reg.invoke("file_read", ["path": "round"]))                 // links in a circle lead nowhere
+        XCTAssertEqual([Files.ls(outside), Files.ls(git)], [["secret.txt"], []])
+        XCTAssertEqual(try reg.invoke("file_write", ["path": "a/new.md", "content": "x"]), "OK: created p/new.md (1 lines)")
+    }
+
+    // A link can hide where it leads, and the system goes through it all the same. An agent that also has a terminal can make one.
+    func testALinkThatCannotBeReadLeadsNoToolOutOfTheWorkspace() throws {
+        let root = Files.join(tmp, "app"), outside = Files.join(tmp, "outside")
+        for d in ["in", "held", "a/b"] { try Files.mkdir(Files.join(root, d)) }
+        try Files.write(Files.join(outside, "secret.txt"), "the secret")
+        try Files.write(Files.join(root, "in/own.txt"), "mine")
+        for (link, target) in [("mode", "../outside"), ("file", "../outside/secret.txt"), ("acl", "../outside"), ("new", "../outside/new.txt"), ("twice", "mode"),
+                               ("held/link", "../../outside"), ("a/b/held", "../../held"), ("own", "in")] {
+            try FileManager.default.createSymbolicLink(atPath: Files.join(root, link), withDestinationPath: target)
+        }
+        func chmod(_ args: String...) { XCTAssertEqual(Sh.run(["/bin/chmod"] + args, cwd: root).code, 0, "\(args)") }
+        chmod("-h", "000", "mode", "file", "new", "a/b/held", "own")
+        chmod("-h", "+a", "everyone deny readattr,readsecurity,read", "acl")
+        chmod("+a", "everyone deny readattr,readsecurity", "held")
+        defer { chmod("-N", "held") }
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: root)))
+        for path in ["mode/secret.txt", "file", "acl/secret.txt", "twice/secret.txt", "held/link/secret.txt", "a/b/held/link/secret.txt"] {
+            XCTAssertThrowsError(try reg.invoke("file_read", ["path": J(path)]), path) { XCTAssertEqual("\($0)", "path escapes the repository", path) }
+        }
+        for path in ["mode/x", "file", "acl/x", "new", "new/x", "twice/x", "held/link/x", "a/b/held/link/x"] {
+            XCTAssertThrowsError(try reg.invoke("file_write", ["path": J(path), "content": "x"]), path) { XCTAssertEqual("\($0)", "path escapes the repository", path) }
+        }
+        XCTAssertEqual([Files.ls(outside), [Files.read(Files.join(outside, "secret.txt")) ?? ""]], [["secret.txt"], ["the secret"]])
+        XCTAssertEqual(try reg.invoke("file_read", ["path": "own/own.txt"]), "OK: in/own.txt lines 1-1 of 1\n1\tmine")
+    }
+
+    // A path of a few thousand folders ended the app: each took a part of the stack of the thread that the tool ran on.
+    func testAPathOfThousandsOfFoldersIsResolved() {
+        let done = DispatchSemaphore(value: 0), rel = Locked(""), ws = Workspace(root: tmp), long = String(repeating: "a/", count: 20_000) + "x"
+        DispatchQueue.global().async {
+            rel.v = (try? ws.path(long, write: true).rel) ?? "refused"
+            done.signal()
+        }
+        XCTAssertEqual(done.wait(timeout: .now() + 20), .success)
+        XCTAssertEqual(rel.v, long)
+    }
+
+    // /tmp is a link, so a folder in it has two names, and a host may give either.
+    func testAWorkspaceMayBeGivenThroughALink() throws {
+        let real = Files.join(tmp, "real"), alias = Files.join(tmp, "alias")
+        try Files.mkdir(real)
+        try FileManager.default.createSymbolicLink(atPath: alias, withDestinationPath: "real")
+        for (i, root) in [real, alias, "/private" + real].enumerated() {
+            let ws = Workspace(root: root), reg = ToolRegistry(AgentFiles.tools(ws))
+            XCTAssertEqual(ws.root, real)
+            XCTAssertEqual(try reg.invoke("file_write", ["path": J("n\(i).md"), "content": "x"]), "OK: created n\(i).md (1 lines)")
+            XCTAssertEqual(try reg.invoke("file_read", ["path": J("n\(i).md")]), "OK: n\(i).md lines 1-1 of 1\n1\tx")
+        }
+    }
+
     // offset near Int.max overflowed `from + n - 1` and trapped, killing the role MCP server.
     func testReadHugeOffsetIsAnErrorNotACrash() throws {
         let f = Files.join(tmp, "a.txt")

@@ -16,7 +16,8 @@ public enum CLIStream: Sendable {
         return e
     }
 
-    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
+    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation, by `isCancelled` or of the task that awaits the
+    /// backend's turn. Returns (code, why, stderr tail).
     /// `activity` (when given) gets a start line and a readable line per stream event, which shows the tools of the
     /// ``MCPLaunch/defaultServerName`` server without their server prefix.
     public static func run(_ args: [String], stdin: String, cwd: String, timeoutS: Double, env: [String: String],
@@ -26,35 +27,40 @@ public enum CLIStream: Sendable {
                 activity: activity, isCancelled: isCancelled, onLine: onLine)
     }
 
-    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation. Returns (code, why, stderr tail).
+    /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation, by `isCancelled` or of the task that awaits the
+    /// backend's turn. Returns (code, why, stderr tail).
     /// `activity` (when given) gets a start line and a readable line per stream event, which shows the tools of `hostServer`
     /// (the host's ``MCPLaunch/serverName``) without their server prefix.
     public static func run(_ args: [String], stdin: String, cwd: String, timeoutS: Double, env: [String: String],
                            hostServer: String, activity: ((String) -> Void)?, isCancelled: () throws -> Bool,
                            onLine: (String) throws -> Void) throws -> (code: Int32, why: String, err: String) {
+        if Blocking.isCancelled() { return (-SIGTERM, "cancelled", "") }
         guard let p = LineProc(args, cwd: cwd, env: env) else { return (127, "", "cannot launch \(args.first ?? "")") }
         // Off this thread: a CLI that never reads a > 64 KB prompt would otherwise block before the deadline loop starts.
         Thread.detachNewThread { p.write(stdin); p.closeInput() }
         activity?("▶︎ started \((args.first as NSString?)?.lastPathComponent ?? "")")
         let deadline = now() + timeoutS
-        var why = "", waited = false
+        var why = "", waited = false, closed: Double?
         defer { if !waited { p.terminate(); _ = p.wait(timeout: 15) } }   // a throwing line handler must not leave the CLI running
         loop: while true {
             switch p.next(timeout: 1) {
-            case .eof: break loop
+            case .eof:                                         // it has closed its output, and gets 15 seconds to end
+                closed = closed ?? now()
+                if !p.isRunning || now() > closed! + 15 { break loop }
+                usleep(20_000)
             case .line(let l):
                 if let log = activity, let a = StreamSummary.line(l, hostServer: hostServer) { log(a) }
                 try onLine(l)
             case .timeout: break
             }
-            if now() > deadline { why = "timeout" } else if try isCancelled() { why = "cancelled" }
+            if now() > deadline { why = "timeout" } else if try isCancelled() || Blocking.isCancelled() { why = "cancelled" }
             if !why.isEmpty {
                 p.terminate()
                 break
             }
         }
         waited = true
-        let code = p.wait(timeout: 15)
+        let code = p.wait(timeout: why.isEmpty ? 0 : 15)
         return (code, why, p.stderrTail.tail(1500))
     }
 }

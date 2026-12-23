@@ -57,4 +57,17 @@ final class A2AServerTurnTests: Base {
         let most = await agent.most
         XCTAssertEqual(most, 1)
     }
+
+    // The turn after somebody else's starts without the conversation, and the next one sees all of it again.
+    func testAnotherClientsTurnInBetweenDoesNotEndAConversation() async throws {
+        let llm = ScriptedLLM((1...4).map { ScriptedLLM.say("a\($0)") })
+        let agent = ToolAgent(name: "a", llm: llm, conversation: KVConversationMemory(store: KVConversationMemoryTests.Dict()))
+        let server = A2AServer(card: A2ACard(name: "A", description: "A.", skills: []), agent: agent, waitCap: { 10 })
+        for (client, text) in [("ada", "q1"), ("bob", "q2"), ("ada", "q3"), ("ada", "q4")] {
+            let body: JSON = ["jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": ["message": ["messageId": J(text), "contextId": J(client), "parts": [["text": J(text)]]]]]
+            let r = await server.rpc(HTTPRequest(method: "POST", path: "/a2a", body: Data(body.dump().utf8)), client: client)
+            XCTAssertTrue(String(decoding: r.body, as: UTF8.self).contains("TASK_STATE_COMPLETED"), text)
+        }
+        XCTAssertEqual(llm.requests.v.map { $0.messages.map { ToolAgent.text($0) } }, [["q1"], ["q2"], ["q3"], ["q1", "a1", "q3", "a3", "q4"]])
+    }
 }

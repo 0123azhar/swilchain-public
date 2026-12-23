@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable @_spi(Internal) import SwilChainHTTP
+@_spi(Internal) import SwilChainAgents
 @_spi(Internal) import SwilChainCore
 
 private final class CompletionStub: URLProtocol {
@@ -50,6 +51,32 @@ private final class CompletionStub: URLProtocol {
             frames = [
                 #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\"ok\":true}"}}"#,
                 #"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+                #"{"type":"message_stop"}"#
+            ]
+        case "cut-messages":
+            frames = [
+                #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"write","input":{}}}"#,
+                #"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"text\":\"half a fi"}}"#,
+                #"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+                #"{"type":"message_stop"}"#
+            ]
+        case "cut-early":
+            frames = [
+                #"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"write","input":{}}}"#,
+                #"{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#,
+                #"{"type":"message_stop"}"#
+            ]
+        case "cut-chat":
+            frames = [
+                #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t","function":{"name":"write","arguments":"{\"text\":\"half a fi"}}]},"finish_reason":"length"}]}"#,
+                "[DONE]"
+            ]
+        case "eos", "eos_token": frames = [#"{"choices":[{"delta":{"content":"done"},"finish_reason":""# + path + #""}]}"#, "[DONE]"]
+        case "empty-refusal": frames = [#"{"choices":[{"delta":{"content":"done","refusal":""},"finish_reason":"stop"}]}"#, "[DONE]"]
+        case "off-schema":
+            frames = [
+                #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\"ship\":"}}"#,
+                #"{"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"}}"#,
                 #"{"type":"message_stop"}"#
             ]
         case "idle", "truncated-messages":
@@ -248,6 +275,105 @@ final class HTTPLLMTests: XCTestCase {
                 XCTAssertEqual(body.at("tool_choice.function.name"), "lookup")
                 XCTAssertEqual(body.at("response_format.json_schema.schema"), schema.json)
             }
+        }
+    }
+
+    struct Verdict: Decodable {
+        enum Level: String, Decodable, CaseIterable { case low, high }
+        struct Note: Decodable { var text: String, line: Int? }
+        var ship: Bool, level: Level?, notes: [Note]
+    }
+
+    // Both providers refuse a schema whose objects leave other keys open, and OpenAI one that leaves a property out of `required`.
+    func testASchemaDerivedFromATypeIsSentInTheFormThatProvidersEnforce() throws {
+        let request = CompletionRequest(messages: [], outputSchema: JSONSchema(for: Verdict.self))
+        let level: JSON = ["type": "string", "enum": ["low", "high"]], line: JSON = ["type": "integer"], null: JSON = ["type": "null"]
+        func schema(_ level: JSON, _ line: JSON, _ required: JSON, _ noteRequired: JSON) -> JSON {
+            let note: JSON = ["type": "object", "properties": ["text": ["type": "string"], "line": line], "required": noteRequired, "additionalProperties": false]
+            return ["type": "object", "properties": ["ship": ["type": "boolean"], "level": level, "notes": ["type": "array", "items": note]],
+                    "required": required, "additionalProperties": false]
+        }
+        let anthropic = try client("unused", api: .anthropic).body(request).at("output_config.format.schema")
+        XCTAssertEqual(anthropic, schema(level, line, ["ship", "notes"], ["text"]))
+        let openAI = try client("unused").body(request).at("response_format.json_schema.schema")
+        XCTAssertEqual(openAI, schema(["anyOf": [level, null]], ["anyOf": [line, null]], ["ship", "notes", "level"], ["text", "line"]))
+
+        let strict = OutputModel("Verdict", [OutputField("ship", .bool), OutputField("notes", .list(.model(OutputModel("Note", [OutputField("text", .str)]))))]).strictSchema()
+        for schema in [strict, anthropic, openAI] {                                      // a schema in that form is sent as it is
+            XCTAssertEqual(HTTPLLM.strict(schema, everyKeyRequired: schema == openAI), schema)
+        }
+    }
+
+    func testAnAgentAnswersWithTheJSONThatItWasAskedFor() async throws {
+        for (path, api, text) in [("structured", HTTPLLM.API.anthropic, #"{"ok":true}"#), ("chat", .openAI, #"{"city":"東京"}"#)] {
+            let agent = ToolAgent(name: "a", llm: client(path, api: api), middleware: [Hooks(beforeLLM: { [schema] request, _ in
+                var request = request
+                request.outputSchema = schema
+                return request
+            })])
+            let out = try await agent.respond(AgentInput(text: "go", thread: "t"))
+            XCTAssertEqual(out.text, text)
+        }
+    }
+
+    // Together and Hugging Face name the normal end of an answer in their own words, and a refusal without a word is none.
+    func testACompleteAnswerIsNotTakenForACutOffOrRefusedOne() async throws {
+        for path in ["eos", "eos_token", "empty-refusal"] {
+            let out = try await ToolAgent(name: "a", llm: client(path)).respond(AgentInput(text: "q", thread: "t"))
+            XCTAssertEqual([out.text, out.data?["stopped"].str], ["done", nil], path)
+        }
+    }
+
+    // Anthropic refuses blank text and needs a limit, which has to leave room for the model's thinking.
+    func testAnAnthropicRequestHoldsNoBlankTextAndLeavesRoomForAnAnswer() throws {
+        let request = CompletionRequest(messages: [
+            Message(role: .user, content: [.text("one")]), Message(role: .assistant, content: [.text(" \n")]), Message(role: .assistant, content: []),
+            Message(role: .user, content: [.text(""), .text("two")]), Message(role: .assistant, content: [.text("")], toolCalls: [.init(id: "t", name: "look", arguments: [:])]),
+            Message(role: .tool, content: [.text("")], toolCallId: "t")])
+        let body = try client("unused", api: .anthropic).body(request)
+        XCTAssertEqual(body["messages"], [
+            ["role": "user", "content": [["type": "text", "text": "one"]]], ["role": "user", "content": [["type": "text", "text": "two"]]],
+            ["role": "assistant", "content": [["type": "tool_use", "id": "t", "name": "look", "input": [:]]]],
+            ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t", "content": []]]]])
+        XCTAssertEqual(body["max_tokens"], 16_000)
+        XCTAssertEqual(try client("unused").body(request)["max_tokens"], .null)
+    }
+
+    // Anthropic refuses a conversation that opens with an answer, as a greeting or a history limit can leave it. The answer stays.
+    func testAConversationThatOpensWithAnAnswerIsOneThatAnthropicTakes() throws {
+        func text(_ role: String, _ text: String) -> JSON { ["role": J(role), "content": [["type": "text", "text": J(text)]]] }
+        let rules = Message(role: .system, content: [.text("rules")]), greeting = Message(role: .assistant, content: [.text("Hi! Your name?")])
+        let ada = Message(role: .user, content: [.text("Ada")])
+        let opened = CompletionRequest(messages: [rules, greeting, ada]), usual = CompletionRequest(messages: [rules, ada, greeting, ada])
+        XCTAssertEqual(try client("unused", api: .anthropic).body(opened)["messages"], [text("user", "…"), text("assistant", "Hi! Your name?"), text("user", "Ada")])
+        XCTAssertEqual(try client("unused", api: .anthropic).body(usual)["messages"], [text("user", "Ada"), text("assistant", "Hi! Your name?"), text("user", "Ada")])
+        XCTAssertEqual(try client("unused").body(opened)["messages"], [["role": "system", "content": "rules"], ["role": "assistant", "content": "Hi! Your name?"],
+                                                                       ["role": "user", "content": "Ada"]])
+    }
+
+    // Without its last message a conversation ends in the answer before it, which the model would go on writing.
+    func testABlankQuestionIsNotLeftOutOfAnAnthropicRequest() throws {
+        let earlier = [Message(role: .user, content: [.text("one")]), Message(role: .assistant, content: [.text("1")])]
+        for content in [[], [ContentPart.text("")], [.text(" \n"), .text("")]] {
+            XCTAssertThrowsError(try client("unused", api: .anthropic).body(CompletionRequest(messages: earlier + [Message(role: .user, content: content)]))) {
+                XCTAssertEqual("\($0)", "The last message has no text")
+            }
+        }
+    }
+
+    // The same request would be cut again, so a retry only costs time and tokens. An answer that missed its schema can match the next time.
+    func testOnlyAFailureThatCanPassIsSentAgain() async {
+        let llm: [(HTTPLLM, String, Int)] = [
+            (client("cut-messages", api: .anthropic), "The reply reached its token limit inside a tool call; raise maxTokens", 1),
+            (client("cut-early", api: .anthropic), "The reply reached its token limit inside a tool call; raise maxTokens", 1),
+            (client("cut-chat"), "The reply reached its token limit inside a tool call; raise maxTokens", 1),
+            (client("off-schema", api: .anthropic), "The answer did not match its schema", 3)]
+        for (model, message, attempts) in llm {
+            let failed = Locked(0)
+            let count = Hooks(onError: { _, attempt, _ in failed.v = attempt; return .fail })
+            let agent = ToolAgent(name: "a", llm: model, middleware: [count, RetryPolicy(maxAttempts: 3, initialDelay: .zero)])
+            do { _ = try await agent.respond(AgentInput(text: "go", thread: "t")); XCTFail(message) } catch { XCTAssertEqual("\(error)", message) }
+            XCTAssertEqual(failed.v, attempts, message)
         }
     }
 

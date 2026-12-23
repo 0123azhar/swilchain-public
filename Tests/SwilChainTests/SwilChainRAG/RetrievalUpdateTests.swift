@@ -130,6 +130,48 @@ final class RetrievalUpdateTests: Base {
         XCTAssertEqual(try rag.search(q).map(\.source).sorted(), ["docs/new.md", "docs/old.md"])
     }
 
+    /// The limit counts eligible passages: documents that expired or were marked stale used to fill it, and the current one that
+    /// matches was never found.
+    func testExpiredDocumentsDoNotCrowdOutACurrentMatch() throws {
+        let (_, rag) = open("crowd.db") { PausingEmbedder() }
+        for i in 0..<25 {
+            _ = try rag.upsert(scope: "app", source: "docs/old\(i).md", text: "checkpoint checkpoint checkpoint", kind: "doc", ttlDays: -1)
+            if i == 12 { XCTAssertEqual(try rag.markExpired(scope: "app"), 13) }               // half of them marked, the others only past their expiry
+        }
+        _ = try rag.upsert(scope: "app", source: "docs/current.md", text: "Notes on where a checkpoint is written, and on much else.", kind: "doc", ttlDays: 1)
+        let q = RetrievalQuery(text: "checkpoint", scopes: ["app"])
+        XCTAssertEqual(try rag.keyword.search(q).map(\.source), ["docs/current.md"])
+        XCTAssertEqual(try rag.vectors.search(q).map(\.source), ["docs/current.md"])
+        XCTAssertEqual(try rag.search(q).map(\.source), ["docs/current.md"])
+        var all = q
+        all.includeStale = true
+        XCTAssertEqual(try rag.keyword.search(all).filter(\.stale).count, 5)
+        XCTAssertEqual(try rag.vectors.search(all).count, 5)
+    }
+
+    /// The query is split into words by Unicode's idea of a letter, as the index is.
+    func testAWordOfAnyScriptIsFound() throws {
+        let (_, rag) = open("languages.db") { nil }
+        let texts = ["de": "Unsere Öffnungszeiten: täglich ab neun.", "fr": "Le café ferme tôt.", "ru": "Срок доставки три дня.", "el": "Η παράδοση διαρκεί δύο μέρες."]
+        for (name, text) in texts { _ = try rag.upsert(scope: "app", source: name, text: text, kind: "doc") }
+        for (word, name) in [("Öffnungszeiten", "de"), ("Wie sind die öffnungszeiten?", "de"), ("café", "fr"), ("cafe\u{301}", "fr"), ("доставки", "ru"),
+                             ("παράδοση", "el")] {
+            XCTAssertEqual(try rag.search(RetrievalQuery(text: word, scopes: ["app"])).map(\.source), [name], word)
+        }
+    }
+
+    /// "SwiftUIの使い方" is one run of letters, and what is written about SwiftUI holds only a part of it.
+    func testAWordInsideTextWithoutSpacesIsFound() throws {
+        let (_, rag) = open("mixed.db") { nil }
+        for (name, text) in ["ui": "SwiftUI redraws a view when its state changes.", "db": "SQLite writes in a transaction.", "ios": "A widget on iOS gets a timeline.",
+                             "ko": "배송은 사흘 걸립니다."] { _ = try rag.upsert(scope: "app", source: name, text: text, kind: "doc") }
+        let names = (1...13).map { "Name\($0)と" }.joined(separator: " ")                    // a search takes a limited number of words
+        for (question, name) in [("SwiftUIの使い方を教えて", "ui"), ("SwiftUI①", "ui"), (names + " SwiftUIの使い方", "ui"), ("SwiftUI는 무엇인가요", "ui"), ("用SwiftUI写界面", "ui"), ("如何优化SQLite查询", "db"), ("iOSで画面を更新する", "ios"),
+                                 ("배송은", "ko"), ("배송은".decomposedStringWithCanonicalMapping, "ko")] {
+            XCTAssertEqual(try rag.search(RetrievalQuery(text: question, scopes: ["app"])).map(\.source), [name], question)
+        }
+    }
+
     func testAnEmbeddingPausedAfterItsCommitNeverStoresAVectorForTextItsPassageNoLongerHas() throws {
         for pause in ["before the embedder is looked up", "inside the embed call"] {
             for change in ["update", "remove, then add another"] {

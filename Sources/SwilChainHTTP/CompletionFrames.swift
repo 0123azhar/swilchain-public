@@ -32,7 +32,7 @@ struct CompletionFrames {
             if let value = frame["model"].str { model = value }
             let choice = frame["choices"][0], delta = choice["delta"]
             appendText(delta["content"], sink)
-            if let refusal = delta["refusal"].str { refused = true; appendText(J(refusal), sink) }
+            if let refusal = delta["refusal"].str, !refusal.isEmpty { refused = true; appendText(J(refusal), sink) }
             for call in delta["tool_calls"].arr {
                 try appendCall(call["index"], id: call["id"], name: call["function"]["name"],
                                arguments: call["function"]["arguments"], sink)
@@ -85,7 +85,7 @@ struct CompletionFrames {
     mutating func setReason(_ value: JSON) {
         guard let raw = value.str else { return }
         switch raw {
-        case "end_turn", "stop": reason = .endTurn
+        case "end_turn", "stop", "eos", "eos_token": reason = .endTurn          // the last two from Together and Hugging Face
         case "tool_use", "tool_calls": reason = .toolUse
         case "length", "max_tokens": reason = .maxTokens
         case "stop_sequence": reason = .stopSequence
@@ -136,10 +136,16 @@ struct CompletionFrames {
 
     func finish(_ sink: Sink) throws {
         guard let reason else { throw SwilError.transport("Missing completion stop reason") }
+        if case .other("schema_enforcement_failed") = reason { throw SwilError.transport("The answer did not match its schema") }   // sending again can help
+        let limit: String? = switch reason {
+        case .maxTokens: "The reply reached its token limit inside a tool call; raise maxTokens"
+        case .other("model_context_window_exceeded"): "The reply filled the model's context inside a tool call"
+        default: nil
+        }
         let tools = try calls.sorted { $0.key < $1.key }.map { _, call -> ToolCall in
-            let raw = call.arguments.isEmpty && adapter.api == .anthropic ? "{}" : call.arguments
+            let raw = call.arguments.isEmpty && adapter.api == .anthropic && limit == nil ? "{}" : call.arguments
             guard !call.name.isEmpty, let args = JSON.parse(raw), case .object = args else {
-                throw SwilError.transport("Invalid tool call")
+                throw limit.map(SwilError.runtime) ?? SwilError.transport("Invalid tool call")      // a transport error would be sent again
             }
             return ToolCall(id: call.id, name: call.name, arguments: args)
         }

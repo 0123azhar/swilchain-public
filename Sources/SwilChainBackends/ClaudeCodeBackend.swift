@@ -113,8 +113,8 @@ public struct ClaudeCodeBackend: SyncAgentBackend {
 
 // async main API
 extension ClaudeCodeBackend {
-    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool.
+    /// The turn blocks for minutes, so it runs on Blocking's pool, never on the cooperative pool. Cancelling the task stops it.
     public func run(_ spec: RunSpec, onSession: (@Sendable (String) -> Void)?) async throws -> RunResult {
-        try await Blocking.run { try self.run(spec, onSession: onSession) }
+        try await Blocking.cancellable { try self.run(spec, onSession: onSession) }
     }
 }
