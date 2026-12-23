@@ -39,7 +39,7 @@ public protocol AgentMiddleware: Sendable {
     /// The request sent to the model. Runs once per model call, before any retry.
     func beforeLLM(_ request: CompletionRequest, context: AgentContext) async throws -> CompletionRequest
     /// The completion the agent acts on: its text answers, its tool calls run. A refusal fails the turn, unless a hook writes another
-    /// text, which is then the answer.
+    /// text, which is then the answer. So a hook that edits every text leaves one with the stop reason `refusal` as it is.
     func afterLLM(_ completion: Completion, context: AgentContext) async throws -> Completion
     /// The tool call that runs. The call keeps the model's id whatever this returns.
     func beforeTool(_ call: ToolCall, context: AgentContext) async throws -> ToolCall

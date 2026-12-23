@@ -22,17 +22,17 @@ Agents
 - The model reads the whole answer of an MCP tool, a sub-agent or a remote agent. It was cut after 20 lines, or 200 characters
   for an error, before the agent's own limit (`Settings.toolResultChars`) applied. A result over that limit now ends in a line
   that says so.
-- The text files that an MCP tool embeds in its answer reach the model, and so does structured content without a text beside it.
-  Both were dropped, so a server that returns a file that way seemed to return nothing. An image, a binary file or a link is
-  named in one line.
+- The text files that an MCP tool embeds in its answer reach the model. They were dropped, so a server that returns a file that
+  way seemed to return nothing. An image, a binary file or a link is named in one line.
 - A remote A2A agent may answer with a message instead of a task, ask something back, and reply with data and files. A question
-  (`input-required`) ends the wait, the tool names the `context_id` to answer with, and the next message in that context goes to
-  the task that asked. An agent card in any language gives a tool name that model providers accept.
+  (`input-required`) ends the wait. The next message of an `A2ARemoteAgent` in that thread goes to the task that asked, and an
+  `A2ARemoteTool` names the `context_id` and the `task_id` to answer with. An agent card in any language gives a tool name that
+  model providers accept.
 
 Safety
 
-- File tools refuse a path that leaves the workspace through a link to something that does not exist yet, or in a long chain of
-  links. A zero byte in a search pattern is an error. It used to end the app.
+- File tools refuse a path that leaves the workspace through a link to something that does not exist yet, through one that hides
+  where it leads, or in a long chain of links. A zero byte in a search pattern is an error. It used to end the app.
 - Input guardrails also check `AgentInput.data`, and guardrails read tool arguments with their letters as they are. A rule for
   "Jürgen" never matched, because the text said `J\u00fcrgen`.
 - Cancelling a `BackendAgent` turn, or a backend's `run`, ends the CLI and everything that it started, also what a tool left in the
@@ -50,10 +50,12 @@ Diagnostics
 Tools and retrieval
 
 - Programs get their arguments byte by byte. Foundation splits a letter such as "ö" in two and a Korean syllable into its
-  letters, so `file_search` found nothing for them, and prompts and paths arrived in another spelling.
+  letters, so `file_search` found nothing for them, and prompts and paths arrived in another spelling. This covers up to about
+  200 KB of such letters in one command.
 - `file_search` shows a file name with letters outside ASCII as it is, so that `file_read` finds it. The file tools leave out
-  what git ignores also when the workspace is a folder inside a repository, and an error of git is a `FAIL`, not an empty list.
-  `Workspace(root:)` takes a folder that is given through a link.
+  what git ignores also when the workspace is a folder inside a repository, unless git would ignore a new file there or the
+  folder holds another repository. An error of git is a `FAIL`, not an empty list. `Workspace(root:)` takes a folder that is
+  given through a link.
 - Keyword retrieval finds words of any script. It knew ASCII letters only, so "Öffnungszeiten" or "доставки" found nothing.
   Stale and expired documents no longer use up the places of current ones.
 - `TypedTool` names the field of a wrong date, as it does for every other argument.

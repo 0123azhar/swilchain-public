@@ -11,8 +11,9 @@ private actor Lookout: Agent {
 }
 
 /// Task 1 of a context, in a state with a message, and with what it made.
-private func task(_ state: String, _ message: String? = nil, made: [String] = [], context: String = "ctx") -> JSON {
-    var task: JSON = ["id": "1", "contextId": J(context), "status": ["state": J("TASK_STATE_" + state)]]
+private func task(_ state: String, _ message: String? = nil, made: [String] = [], context: String? = "ctx") -> JSON {
+    var task: JSON = ["id": "1", "status": ["state": J("TASK_STATE_" + state)]]
+    if let context { task["contextId"] = J(context) }
     if let message { task["status"]["message"] = ["parts": [["text": J(message)]]] }
     if !made.isEmpty { task["artifacts"] = .array(made.map { ["parts": [["text": J($0)]]] }) }
     return task
@@ -34,16 +35,27 @@ final class RemoteAgentTests: XCTestCase {
         } catch {}
     }
 
-    /// A client of an agent that answers its calls with these results in order (the last one repeats), and the calls it got.
-    private func client(_ results: [JSON], timeout: Double = 1) -> (A2AClient, Locked<[JSON]>) {
+    /// A client of an agent that answers its `n`th call with a status and a body, and the calls it got.
+    private func client(timeout: Double = 1, _ answer: @escaping @Sendable (_ n: Int, _ call: JSON) async throws -> (Int, JSON)) -> (A2AClient, Locked<[JSON]>) {
         let calls = Locked<[JSON]>([])
         let client = A2AClient(url: "http://agent.test/a2a", timeout: timeout, pollEvery: 0.01) { _, _, _, body, _ in
             let call = JSON.parse(String(decoding: body ?? Data(), as: UTF8.self)) ?? .null
             var n = 0
             calls.withValue { n = $0.count; $0.append(call) }
-            return (200, Data((["jsonrpc": "2.0", "id": call["id"], "result": results[min(n, results.count - 1)]] as JSON).dump().utf8))
+            let (status, reply) = try await answer(n, call)
+            return (status, Data(reply.dump().utf8))
         }
         return (client, calls)
+    }
+
+    /// The same for an agent with these results in order (the last one repeats).
+    private func client(_ results: [JSON], timeout: Double = 1) -> (A2AClient, Locked<[JSON]>) {
+        client(timeout: timeout) { n, call in (200, ["jsonrpc": "2.0", "id": call["id"], "result": results[min(n, results.count - 1)]]) }
+    }
+
+    /// The context and the task that each call names.
+    private func named(_ calls: Locked<[JSON]>) -> [[String?]] {
+        calls.v.map { [$0.at("params.message.contextId").str, $0.at("params.message.taskId").str] }
     }
 
     // A2A lets an agent answer SendMessage with a message. The client took that for an unfinished task and asked for it, without an
@@ -68,44 +80,109 @@ final class RemoteAgentTests: XCTestCase {
     }
 
     // A task that asks the caller something does not end by waiting for it. The answer names the task: by the protocol the context alone
-    // starts another one.
+    // starts another one. A model can send several messages at once, so only it can say which one is the answer.
     func testAnAgentThatAsksBackGetsTheAnswerInItsTask() async throws {
         let question = task("INPUT_REQUIRED", "Which harbor?"), done = task("COMPLETED", made: ["two ships"])
         let (client, calls) = client([["task": question], ["task": done]]), tool = A2ARemoteTool(client: client, name: "r", description: "")
         let asked = try await tool.call(["message": "ships?"])
-        XCTAssertEqual(asked, "FAIL: r: input-required: Which harbor?\nTo answer, send a message with context_id ctx")
-        for text in ["Oslo", "And later?"] {
-            let answer = try await tool.call(["message": J(text), "context_id": "ctx"])
+        XCTAssertEqual(asked, "FAIL: r: input-required: Which harbor?\nTo answer, send a message with context_id ctx and task_id 1")
+        for message in [["message": "weather?", "context_id": "ctx", "task_id": ""], ["message": "Oslo", "context_id": "ctx", "task_id": "1"]] as [JSON] {
+            let answer = try await tool.call(message)
             XCTAssertEqual(answer, "OK: r context ctx\ntwo ships")
         }
         XCTAssertEqual(calls.v.map { $0["method"].s }, ["SendMessage", "SendMessage", "SendMessage"])     // none waited until the time was up
-        func named(_ calls: Locked<[JSON]>) -> [[String?]] { calls.v.map { [$0.at("params.message.contextId").str, $0.at("params.message.taskId").str] } }
-        XCTAssertEqual(named(calls), [[nil, nil], ["ctx", "1"], ["ctx", nil]])
+        XCTAssertEqual(named(calls), [[nil, nil], ["ctx", nil], ["ctx", "1"]])
+    }
 
-        // The same for a question that a later poll finds, unless its task was cancelled.
-        let (polling, sent) = self.client([["task": task("WORKING")], question, ["task": question], task("CANCELED"), ["task": done]])
+    // A client remembers which task asked, also one that a later poll finds or that names no context, until that has its answer.
+    func testTheNextMessageOfAContextGoesToTheTaskThatAsked() async throws {
+        let question = task("INPUT_REQUIRED", "Which harbor?"), done = task("COMPLETED", made: ["two ships"])
+        let (polling, calls) = client([["task": task("WORKING")], question, ["task": question], task("CANCELED"), ["task": done]])
         _ = try await polling.send("ships?", contextId: "ctx", wait: false)
         _ = try await polling.get("1")
         _ = try await polling.send("Oslo?", contextId: "ctx")
         _ = try await polling.cancel("1")
         _ = try await polling.send("ships?", contextId: "ctx")
-        XCTAssertEqual(named(sent), [["ctx", nil], [nil, nil], ["ctx", "1"], [nil, nil], ["ctx", nil]])
+        XCTAssertEqual(named(calls), [["ctx", nil], [nil, nil], ["ctx", "1"], [nil, nil], ["ctx", nil]])
 
-        // An answer that got no reply is still the answer when it is sent again. An error from the agent ends that, or it would come each time.
-        let replies: [(status: Int, body: JSON)?] = [(200, ["result": ["task": question]]), nil, (503, ["message": "busy"]),
-                                                     (200, ["error": ["code": -32001, "message": "Task not found"]]), (200, ["result": ["task": done]])]
-        let said = Locked<[JSON]>([])
-        let flaky = A2AClient(url: "http://agent.test/a2a", timeout: 1, pollEvery: 0.01) { _, _, _, body, _ in
-            var n = 0
-            said.withValue { n = $0.count; $0.append(JSON.parse(String(decoding: body ?? Data(), as: UTF8.self)) ?? .null) }
-            guard let reply = replies[n] else { throw URLError(.networkConnectionLost) }
-            return (reply.status, Data(reply.body.dump().utf8))
+        for results in [[["task": task("INPUT_REQUIRED", context: nil)], ["task": done]],
+                        [["task": task("WORKING", context: nil)], task("INPUT_REQUIRED", context: nil), ["task": done]]] as [[JSON]] {
+            let (bare, sent) = client(results)
+            for text in ["ships?", "Oslo", "And later?"] { _ = try await bare.send(text, contextId: "ctx") }
+            XCTAssertEqual(named(sent).filter { $0[0] != nil }, [["ctx", nil], ["ctx", "1"], ["ctx", nil]])
         }
-        var errors: [String] = []
-        for _ in replies { do { _ = try await flaky.send("Oslo", contextId: "ctx") } catch { errors.append("\(error)") } }
-        XCTAssertEqual(errors.count, 3)
-        XCTAssertEqual(errors.suffix(2), ["A2A HTTP 503 from http://agent.test/a2a", "A2A -32001: Task not found"])
-        XCTAssertEqual(named(said), [["ctx", nil], ["ctx", "1"], ["ctx", "1"], ["ctx", "1"], ["ctx", nil]])
+        let (nameless, _) = client([["task": task("INPUT_REQUIRED", "Which harbor?", context: nil)]])
+        let hint = try await A2ARemoteTool(client: nameless, name: "r", description: "").call(["message": "ships?"])
+        XCTAssertEqual(hint, "FAIL: r: input-required: Which harbor?\nTo answer, send a message with task_id 1")
+    }
+
+    // Two messages can be on their way in one context. The reply to the other one leaves the question open.
+    func testAReplyToAnotherMessageLeavesTheQuestionOpen() async throws {
+        let out = Event(), asked = Event()
+        let (client, calls) = client { _, call in
+            switch call.at("params.message.parts")[0]["text"].s {
+            case "ships?": return (200, ["result": ["task": task("INPUT_REQUIRED", "Which harbor?")]])
+            case "weather?":
+                await out.fire()
+                _ = await asked.wait()
+            default: break
+            }
+            return (200, ["result": ["task": ["id": "2", "contextId": "ctx", "status": ["state": "TASK_STATE_COMPLETED"]]]])
+        }
+        let weather = Task { try await client.send("weather?", contextId: "ctx") }
+        _ = await out.wait()
+        _ = try await client.send("ships?", contextId: "ctx")
+        await asked.fire()
+        _ = try await weather.value
+        _ = try await client.send("Oslo", contextId: "ctx")
+        XCTAssertEqual(named(calls), [["ctx", nil], ["ctx", nil], ["ctx", "1"]])
+    }
+
+    // An answer that failed on its way is still the answer when it is sent again. A server that fails on its task each time must not
+    // hold the conversation up.
+    func testAnAnswerThatFailedOnItsWayGoesToTheSameTaskAgain() async throws {
+        typealias Reply = (status: Int, body: JSON)?                                       // nil: the connection breaks
+        func error(_ code: Int, _ text: String) -> JSON { ["error": ["code": .int(code), "message": J(text)]] }
+        let ask: Reply = (200, ["result": ["task": task("INPUT_REQUIRED", "Which harbor?")]]), done: Reply = (200, ["result": ["task": task("COMPLETED", made: ["two ships"])]])
+        let broken: Reply = (200, error(-32603, "Internal error"))
+        for (replies, tasks, said) in [([ask, nil, (503, ["message": "busy"]), done, done], [nil, "1", "1", "1", nil], "A2A HTTP 503 from http://agent.test/a2a"),
+                                       ([ask, broken, (429, error(429, "slow down")), done, done], [nil, "1", "1", "1", nil], "A2A 429: slow down"),
+                                       ([ask, broken, broken, broken, done], [nil, "1", "1", "1", nil], "A2A -32603: Internal error")] as [([Reply], [String?], String)] {
+            let (client, calls) = client { n, _ in
+                guard let reply = replies[min(n, replies.count - 1)] else { throw URLError(.networkConnectionLost) }
+                return reply
+            }
+            var errors: [String] = []
+            for _ in replies { do { _ = try await client.send("Oslo", contextId: "ctx") } catch { errors.append("\(error)") } }
+            XCTAssertEqual(named(calls).map { $0[1] }, tasks, said)
+            XCTAssertEqual(errors.last, said)
+        }
+    }
+
+    // The task that asked can have ended since, and a server that started again does not know it. The next message then starts another
+    // one, as it does when no question is open. An answer to a task that a model names is not passed on to another.
+    func testAMessageForATaskThatIsGoneStartsAnother() async throws {
+        for (status, code) in [(200, -32001), (200, -32004), (200, -32600), (400, -32602), (404, nil)] as [(Int, Int?)] {
+            let (client, calls) = client { _, call in
+                let message = call.at("params.message"), here = message["contextId"].s
+                if !message["taskId"].isNull { return (status, code.map { ["error": ["code": .int($0), "message": "Task not found"]] } ?? [:]) }
+                return (200, ["result": ["task": message["parts"][0]["text"].s == "ships?" ? task("INPUT_REQUIRED", "Which harbor?", context: here)
+                                                                                           : task("COMPLETED", made: ["sunny"], context: here)]])
+            }
+            let agent = A2ARemoteAgent(name: "r", client: client), label = "\(status) \(code ?? 0)"
+            do { let out = try await agent.respond(AgentInput(text: "ships?", thread: "t")); XCTFail("answered: \(out.text)") } catch {
+                XCTAssertEqual("\(error)", "r: input-required: Which harbor?", label)
+            }
+            for _ in 1...2 {
+                let out = try await agent.respond(AgentInput(text: "weather?", thread: "t"))
+                XCTAssertEqual(out.text, "sunny", label)
+            }
+            XCTAssertEqual(named(calls).map { $0[1] }, [nil, "1", nil, nil], label)
+            XCTAssertEqual(Set(calls.v.map { $0.at("params.message.messageId").s }).count, 4, label)          // another message, for a server that drops repeated ones
+            let answer = try await A2ARemoteTool(client: client, name: "r", description: "").call(["message": "Oslo", "context_id": "ctx", "task_id": "1"])
+            XCTAssertEqual(answer, "FAIL: r: A2A " + (code.map { "\($0): Task not found" } ?? "HTTP 404 from http://agent.test/a2a"), label)
+            XCTAssertEqual(calls.v.count, 5, label)
+        }
     }
 
     // Each thread of a remote agent has a context there, and answers the question that was asked in it.

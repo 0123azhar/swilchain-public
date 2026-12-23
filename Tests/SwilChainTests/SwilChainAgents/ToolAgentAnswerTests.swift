@@ -50,7 +50,7 @@ final class ToolAgentAnswerTests: XCTestCase {
             return c
         })
         for captured in [false, true] {
-            let history = DictConversation(), refusal = ScriptedLLM([ScriptedLLM.say("No.")], stops: [.refusal, .refusal, .refusal])
+            let history = DictConversation(), refusal = ScriptedLLM([ScriptedLLM.say("No.\n")], stops: [.refusal, .refusal, .refusal, .refusal])
             func turn(_ hook: Hooks) async throws -> String {
                 let agent = ToolAgent(name: "a", llm: refusal, conversation: history, middleware: [hook])
                 if captured { return try await CaptureSession().run { try await agent.respond(AgentInput(text: "go", thread: "t")) }.text }
@@ -59,7 +59,8 @@ final class ToolAgentAnswerTests: XCTestCase {
             let out = try await turn(answer)
             XCTAssertEqual(out, "Ask me something else.")
             XCTAssertEqual(try history.history("t").map(\.text), ["go", "Ask me something else."])
-            for idle in [Hooks(afterLLM: { c, _ in c }), Hooks(afterLLM: { c, _ in var c = c; c.message.content = []; return c })] {
+            for idle in [Hooks(afterLLM: { c, _ in c }), Hooks(afterLLM: { c, _ in var c = c; c.message.content = []; return c }),
+                         Hooks(afterLLM: { c, _ in var c = c; c.message.content = [.text("No.")]; return c })] {               // it only trims
                 do { let out = try await turn(idle); XCTFail("answered: \(out)") } catch { XCTAssertTrue("\(error)".hasPrefix("a: the model refused to answer"), "\(error)") }
             }
         }

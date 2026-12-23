@@ -20,9 +20,10 @@ public final class A2AClient: Sendable {
     /// Task deadline and delay between polls, in seconds.
     public let timeout: Double, pollEvery: Double
     let headers: @Sendable () -> [String: String], transport: Transport
-    /// The task of a context that asked the caller something: the next message in the context answers it.
-    private let asking = OSAllocatedUnfairLock(initialState: [String: String]())
-    static let maxAsking = 100
+    /// The task of a context that asked the caller something, which the next message in the context answers, and how many messages have
+    /// named it so far.
+    private let asking = OSAllocatedUnfairLock(initialState: [String: (task: String, named: Int)]())
+    static let maxAsking = 100, maxNamed = 3
 
     /// Creates a client for a JSON-RPC endpoint. Headers are resolved for each exchange.
     public init(url: String, headers: @escaping @Sendable () -> [String: String] = { [:] }, timeout: Double = 300, pollEvery: Double = 1,
@@ -52,50 +53,69 @@ public final class A2AClient: Sendable {
     }
 
     /// One method call: its result, or `.transport("A2A <code>: <message>")`.
-    public func call(_ method: String, _ params: JSON) async throws -> JSON { try Self.result(await exchange(method, params)) }
+    public func call(_ method: String, _ params: JSON) async throws -> JSON { try result(await exchange(method, params)) }
 
-    /// The server's reply to one method call: it holds a result or an error.
-    private func exchange(_ method: String, _ params: JSON) async throws -> JSON {
+    private typealias Answer = (status: Int, reply: JSON?)
+
+    /// The server's answer to one method call.
+    private func exchange(_ method: String, _ params: JSON) async throws -> Answer {
         let body = Data((["jsonrpc": "2.0", "id": J(UUID().uuidString.lowercased()), "method": J(method), "params": params] as JSON).dump().utf8)
         let h = headers().merging(["Content-Type": "application/json", "A2A-Version": "1.0"]) { a, _ in a }
         let (status, data) = try await transport(url, "POST", h, body, min(timeout, 100))
-        guard let reply = JSON.parse(String(decoding: data, as: UTF8.self)), status == 200 || !reply["error"].isNull else {
-            throw SwilError.transport("A2A HTTP \(status) from \(url)")
-        }
-        return reply
+        return (status, JSON.parse(String(decoding: data, as: UTF8.self)))
     }
 
-    private static func result(_ reply: JSON) throws -> JSON {
+    private func result(_ answer: Answer) throws -> JSON {
+        guard let reply = answer.reply, answer.status == 200 || !reply["error"].isNull else { throw SwilError.transport("A2A HTTP \(answer.status) from \(url)") }
         if !reply["error"].isNull { throw SwilError.transport("A2A \(reply["error"]["code"].int): \(reply["error"]["message"].s)") }
         return reply["result"]
     }
 
+    /// Whether the server turned a message away before it ran anything, as it does when the message names a task that is unknown there or
+    /// has ended: with -32001 or -32004, and older servers with -32600 or -32602.
+    private static func refused(_ answer: Answer) -> Bool {
+        [-32001, -32004, -32600, -32602, 400, 404, 409, 410, 422].contains(answer.reply?["error"]["code"].optInt ?? answer.status)
+    }
+
     /// Send a message and return the task once it has ended or asks the caller something, or as it is after `timeout`. The next message
-    /// in the `contextId` of a task that asks goes to that task as the answer. An agent that answers with a message instead of a task
-    /// gives the same JSON: a completed task without an id, its status holding the message.
+    /// in the `contextId` of a task that asks goes to that task as the answer, or starts another one if the server no longer takes it.
+    /// An agent that answers with a message instead of a task gives the same JSON: a completed task without an id, its status holding
+    /// the message.
     public func send(_ text: String, data: JSON? = nil, contextId: String? = nil, wait: Bool = true) async throws -> JSON {
-        var parts: [JSON] = []
-        if !text.isEmpty { parts.append(["text": J(text)]) }
-        if let d = data { parts.append(["data": d]) }
-        var m: JSON = ["messageId": J(UUID().uuidString.lowercased()), "role": "ROLE_USER", "parts": .array(parts)]
-        if let c = contextId {
-            m["contextId"] = J(c)
-            // By the protocol a message goes on with a task only when it names it: the context alone starts another task there.
-            if let task = asking.withLock({ $0[c] }) { m["taskId"] = J(task) }
+        let asked = contextId.flatMap { context in
+            asking.withLock { tasks -> String? in
+                guard let (task, named) = tasks[context] else { return nil }
+                // An answer that got no reply can be sent again, but a server that fails on the task each time must not hold the context up.
+                tasks[context] = named + 1 < Self.maxNamed ? (task, named + 1) : nil
+                return task
+            }
         }
-        let reply = try await exchange("SendMessage", ["message": m, "configuration": ["returnImmediately": .bool(!wait)]])
-        if let c = contextId { asking.withLock { $0[c] = nil } }           // answered or refused; a message that got no reply can be sent again
-        let result = try Self.result(reply)
+        return try await send(text, data: data, contextId: contextId, taskId: asked, orNew: true, wait: wait)
+    }
+
+    /// The same for an answer to the task `taskId`. With `orNew` the message starts another task when the server turns it away from that one.
+    func send(_ text: String, data: JSON? = nil, contextId: String?, taskId: String?, orNew: Bool = false, wait: Bool = true) async throws -> JSON {
+        let parts: [JSON] = (text.isEmpty ? [] : [["text": J(text)]]) + (data.map { [["data": $0]] } ?? [])
+        func submit(to taskId: String?) async throws -> Answer {
+            var m: JSON = ["messageId": J(UUID().uuidString.lowercased()), "role": "ROLE_USER", "parts": .array(parts)]
+            if let contextId { m["contextId"] = J(contextId) }
+            if let taskId { m["taskId"] = J(taskId) }          // by the protocol, a message that names only the context starts another task
+            return try await exchange("SendMessage", ["message": m, "configuration": ["returnImmediately": .bool(!wait)]])
+        }
+        var answer = try await submit(to: taskId)
+        if orNew, taskId != nil, Self.refused(answer) { answer = try await submit(to: nil) }
+        let result = try result(answer)
+        if let contextId, let taskId { asking.withLock { if $0[contextId]?.task == taskId { $0[contextId] = nil } } }
         if case .object = result["message"] {
             return ["contextId": J(result["message"]["contextId"].str ?? contextId ?? ""),
                     "status": ["state": "TASK_STATE_COMPLETED", "message": result["message"]]]
         }
-        var task = noted(result["task"])
+        var task = noted(result["task"], in: contextId)
         guard case .object = task, Self.finished(task) || !task["id"].s.isEmpty else { throw SwilError.transport("A2A: neither a task nor a message from \(url)") }
         let deadline = now() + timeout
         while wait, !Self.finished(task), now() < deadline {
             try await Task.sleep(nanoseconds: UInt64(max(pollEvery, 0) * 1e9))
-            task = try await get(task["id"].s)
+            task = noted(try await get(task["id"].s), in: task["contextId"].str)
         }
         return task
     }
@@ -109,14 +129,16 @@ public final class A2AClient: Sendable {
     /// Requests cancellation and returns the server's task result.
     public func cancel(_ id: String) async throws -> JSON { noted(try await call("CancelTask", ["id": J(id)])) }
 
-    /// Remembers whether the task asks the caller something, and returns it.
-    private func noted(_ task: JSON) -> JSON {
-        let context = task["contextId"].s, id = task["id"].s
+    /// Remembers whether the task asks the caller something, and returns it. One that names no context is in the one it was sent to.
+    private func noted(_ task: JSON, in contextId: String? = nil) -> JSON {
+        var task = task
+        if case .object = task, task["contextId"].s.isEmpty, let contextId { task["contextId"] = J(contextId) }
+        let context = task["contextId"].s, id = task["id"].s, asks = Self.state(task) == "input-required" && !context.isEmpty && !id.isEmpty
         asking.withLock { tasks in
-            if Self.state(task) == "input-required", !context.isEmpty, !id.isEmpty {
+            if asks {
                 if tasks.count >= Self.maxAsking { tasks.removeAll() }
-                tasks[context] = id
-            } else if tasks[context] == id { tasks[context] = nil }
+                tasks[context] = (id, 0)
+            } else if tasks[context]?.task == id { tasks[context] = nil }
         }
         return task
     }
@@ -173,7 +195,8 @@ extension A2AClient {
     public func cancel(_ id: String) throws -> JSON { try Blocking.wait { try await self.cancel(id) } }
 }
 
-/// A remote A2A agent as a local Agent. Each thread keeps its own contextId; `fresh` starts a new one.
+/// A remote A2A agent as a local Agent. Each thread keeps its own contextId; `fresh` starts a new one. When the remote agent asks
+/// something back, `respond` throws the question, and the next message in that thread answers it.
 public actor A2ARemoteAgent: Agent {
     public nonisolated let name: String
     let client: A2AClient
@@ -197,13 +220,14 @@ public actor A2ARemoteAgent: Agent {
     }
 }
 
-/// A remote A2A agent as a Tool: `message` (and `context_id` to continue a conversation) in, the reply out.
+/// A remote A2A agent as a Tool: `message` in, the reply out. `context_id` continues a conversation, and `task_id` answers what a task asked.
 public struct A2ARemoteTool: SyncTool {
     let client: A2AClient
     /// The local tool name, its model-facing description, and the character limit for a message.
     public let name: String, description: String, maxText: Int
     public var params: [ToolParam] {
-        [ToolParam(name: "message", type: "string", maxLength: maxText), ToolParam(name: "context_id", type: "string", required: false, maxLength: 100)]
+        [ToolParam(name: "message", type: "string", maxLength: maxText)]
+            + ["context_id", "task_id"].map { ToolParam(name: $0, type: "string", required: false, maxLength: 100) }
     }
     public var inputSchema: JSONSchema { .object(params) }
     public var hints: ToolHints { ToolHints(openWorld: true) }
@@ -227,16 +251,19 @@ public struct A2ARemoteTool: SyncTool {
     }
 
     /// `OK: <name> context <id>` and the whole reply, or `FAIL: <name>: <state or error>`. An agent that asks something back gives
-    /// `FAIL: <name>: input-required: <question>` and the `context_id` to answer with.
+    /// `FAIL: <name>: input-required: <question>` and the `context_id` and `task_id` to answer with. A message that names no task never
+    /// counts as the answer: a model can send several at once.
     public func call(_ args: JSON) async throws -> String {
         let a = try ToolDispatch.bounded(self, args)
         if let m = ToolDispatch.missing(self, a) { return ToolDispatch.fmt(false, "\(name): missing argument '\(m)'") }
+        func id(_ name: String) -> String? { a[name].s.isEmpty ? nil : a[name].s }              // a model may fill in what it has no value for
         do {
-            let task = try await client.send(a["message"].s, contextId: a["context_id"].str)
+            let task = try await client.send(a["message"].s, contextId: id("context_id"), taskId: id("task_id"))
             let state = A2AClient.state(task), reply = A2AClient.reply(task), context = task["contextId"].s
             if state == "completed" { return ToolDispatch.answer(name + (context.isEmpty ? "" : " context \(context)"), reply) }
+            let ids = [("context_id", context), ("task_id", task["id"].s)].filter { !$0.1.isEmpty }.map { "\($0.0) \($0.1)" }.joined(separator: " and ")
             return "FAIL: \(name): \(state)" + (reply.isEmpty ? "" : ": " + reply)
-                + (state == "input-required" && !context.isEmpty ? "\nTo answer, send a message with context_id \(context)" : "")
+                + (state == "input-required" && !ids.isEmpty ? "\nTo answer, send a message with \(ids)" : "")
         } catch { return ToolDispatch.fmt(false, "\(name): \(error)") }
     }
 

@@ -269,7 +269,7 @@ public actor ToolAgent: Agent {
     static func settled(_ hooked: Completion, from c: Completion) -> Completion {
         guard case .refusal = hooked.stopReason else { return hooked }
         let said = answer(hooked.message)
-        guard !said.trimmed.isEmpty, said != answer(c.message) else { return hooked }
+        guard !said.trimmed.isEmpty, said.trimmed != answer(c.message).trimmed else { return hooked }
         var out = hooked
         out.stopReason = .endTurn
         return out

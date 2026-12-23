@@ -113,10 +113,14 @@ public struct FTS5KeywordRetriever: PassageRanker, SyncRetriever {
 
     /// The words to search for. "SwiftUIの使い方" is one run of letters, and passages about SwiftUI hold only a part of it.
     static func terms(_ text: String) -> [String] {
-        let word = Rx("[\\p{L}\\p{M}\\p{N}_]{2,}"), latin = Rx("[\\p{Latin}\\p{N}_][\\p{Latin}\\p{M}\\p{N}_]+")
-        return word.all(text.precomposedStringWithCanonicalMapping).map { $0[0] }.flatMap { run in
-            [run] + latin.all(run).map { $0[0] }.filter { $0 != run }
-        }.filter { !stopWords.contains($0.lowercased()) }
+        let word = Rx("[\\p{L}\\p{M}\\p{N}_]{2,}"), latin = Rx("[\\p{Latin}\\p{Nd}_][\\p{Latin}\\p{M}\\p{Nd}_]+")
+        var words: [String] = [], mixed: [String] = []
+        for run in word.all(text.precomposedStringWithCanonicalMapping).map({ $0[0] }) {
+            let parts = latin.all(run).map { $0[0] }.filter { $0 != run }
+            words += parts.isEmpty ? [run] : parts
+            if !parts.isEmpty { mixed.append(run) }
+        }
+        return (words + mixed).filter { !stopWords.contains($0.lowercased()) }      // a search takes the first ones, and whole runs match least
     }
 
     /// Hits scored by BM25.

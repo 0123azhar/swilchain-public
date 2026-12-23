@@ -3,7 +3,8 @@
 import Foundation
 @_spi(Internal) import SwilChainCore
 
-/// One turn in a named agent conversation.
+/// One turn in a named agent conversation. An agent that wraps another hands on the input that it got, with its own changes, and does
+/// not build a new one: a host such as `A2AServer` says more about a turn than the initializer takes.
 public struct AgentInput: Sendable {
     /// The user's message for this turn.
     public var text: String
