@@ -93,6 +93,18 @@ final class MCPFrameworkTests: Base {
         XCTAssertEqual(sent.v.last?["params"]["name"], "look")
     }
 
+    // A JSON-RPC error counted only with a message in it. Without one, the failed call was an "OK" with nothing to say.
+    func testAnErrorWithoutAMessageIsAFailure() async throws {
+        for (error, why) in [(["code": -32603], #"Demo: {"code":-32603}"#), ("overloaded", "Demo: overloaded"), (["message": "no"], "Demo: no")] as [(JSON, String)] {
+            let client = MCPClient("Demo", client: "test") { ("/usr/bin/false", [], nil) }
+            await client.setTransport { _ in ["error": error] }
+            do {
+                let said = try await MCPRemoteTool(client: client, remote: ["name": "look"]).call([:])
+                XCTFail("answered \(said)")
+            } catch { XCTAssertEqual("\(error)", why) }
+        }
+    }
+
     // A server's answer used to lose every part that was not plain text, and everything after its first 20 lines.
     func testTheWholeAnswerOfAServerReachesTheModel() async throws {
         let long = (1...45).map { "line \($0)" }.joined(separator: "\n")
