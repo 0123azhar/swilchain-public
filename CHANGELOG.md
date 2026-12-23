@@ -24,6 +24,7 @@ Tools and retrieval
   `App/**/*View.swift` of the tool's own description, matched nothing. In a repository, the path "app/[id]" was searched as
   "app/i" and "app/d". It and `file_list` now read a glob the same way, from the workspace or from `path`, and a path that does not
   exist is a `FAIL`, not "no matches".
+- A document that a filter excludes when it is ingested again leaves the index. Its earlier text stayed and was found.
 
 ## 0.4.2
 

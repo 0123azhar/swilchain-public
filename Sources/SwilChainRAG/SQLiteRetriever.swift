@@ -266,11 +266,13 @@ public final class SQLiteRetriever: SyncDocumentIndex {
         return try store.documents(fused.map(\.key), q, score: { (scores[$0] ?? 0) * 100 }, similarity: { sims[$0] })   // fused: 0...3.3
     }
 
-    /// Add or update one document by (scope, source). Unchanged text only refreshes its retrieval date, revision and expiry.
+    /// Add or update one document by (scope, source). Unchanged text only refreshes its retrieval date, revision and expiry. A document
+    /// that a filter excludes is not added, and the version indexed before is removed.
     @discardableResult
     public func upsert(scope: String, source: String, text: String, kind: String, title: String = "", revision: String = "", sdk: String = "",
                        ttlDays: Double? = nil) throws -> IngestOutcome {
         if let why = store.filters.excluded(source: source, text: text) {
+            if let indexed = try db.one("SELECT id FROM rag_docs WHERE scope=? AND source=?", scope, source) { try remove(docId: indexed["id"].int) }
             try auditor?.record("rag.excluded", actor: auditActor, scope: nil, run: nil, ref: source, ["scope": J(scope), "reason": J(why)])
             return .excluded(why)
         }
