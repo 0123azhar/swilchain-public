@@ -25,7 +25,8 @@ In VS Code, **Terminal > Run Task** lists the same checks and shows their failur
 recommended Swift extension, the **Testing** view runs, debugs and measures the coverage of single tests.
 
 A pull request can merge once `scripts/check.sh all` passes on its last commit. The checks use the Xcode you have selected.
-Compilers differ: 0.4.0 builds with Swift 6.4, but not with 6.1.2 or 6.3.3. If you have another Xcode, check with it too:
+Compilers differ: 0.4.0 built with Swift 6.4, but 6.1.2 crashed on it and 6.3.3 never finished. If you have another Xcode,
+check with it too:
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode_16.app/Contents/Developer scripts/check.sh test

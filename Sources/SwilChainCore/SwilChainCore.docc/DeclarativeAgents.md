@@ -47,7 +47,7 @@ start, a remote agent that cannot be discovered, two tools with one name, or a s
 | ``History`` | SwilChainCore | Per-thread ``ConversationMemory`` |
 | Any ``Guardrail``, such as ``FunctionGuardrail`` or ``RedactingGuardrail`` | SwilChainCore | Checks on input, tool calls, tool answers and output |
 | ``ModelSettings``, ``Limits`` | SwilChainCore | Model, effort, tokens, temperature; steps, tool-result size and parallel tool calls |
-| ``Tracing`` | SwilChainCore | Spans for each tool call |
+| ``Tracing`` | SwilChainCore | Spans for each turn, model call and tool call |
 | `SubAgent` | SwilChainAgents | Another agent as a tool |
 | `MCPServer` | SwilChainMCP | An MCP server's tools, over stdio or Streamable HTTP |
 | `RemoteAgent` | SwilChainA2A | A remote A2A agent as a tool, optionally discovered from its card |

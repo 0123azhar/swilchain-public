@@ -14,7 +14,7 @@ import os
 /// Apple's on-device foundation model as an `LLM`.
 ///
 /// Text, structured output (`outputSchema`) and tool calls are supported; images, stop sequences, `effort` and `model` are
-/// ignored, and usage is reported as zero. `toolChoice` `.none` and `.tool(name)` limit the tools offered, but no choice can
+/// ignored, and token counts are unavailable. `toolChoice` `.none` and `.tool(name)` limit the tools offered, but no choice can
 /// force a call. `stream` delivers only the final `done` event. Each tool step replays the turn from its prompt.
 ///
 /// A completion checks for cancellation twice: when it starts and immediately after the model's availability query, which
