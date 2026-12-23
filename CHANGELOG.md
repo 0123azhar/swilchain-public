@@ -1,6 +1,6 @@
 # SwilChain changelog
 
-## Unreleased
+## 0.4.3
 
 More promises of the documentation that the code did not keep. Each fix has a test that fails on 0.4.2.
 
