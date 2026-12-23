@@ -158,6 +158,18 @@ final class BackendsTests: XCTestCase {
         XCTAssertNil(host.argsSeen[3].firstIndex(of: "--resume"))
     }
 
+    // `AgentInput.data` never reached the CLI, so the agent answered without what it had been given.
+    func testABackendAgentPassesOnTheDataOfATurn() async throws {
+        let host = FakeHost(), memory = DictConversation()
+        host.lines = [ok]
+        let agent = BackendAgent(name: "helper", backend: ClaudeCodeBackend(name: "c", host: host), base: RunSpec(prompt: "", cwd: "/tmp"), memory: memory)
+        _ = try await agent.respond(AgentInput(text: "Which is late?", thread: "t", data: ["ship": "Jürgen"]))
+        _ = try await agent.respond(AgentInput(text: "", thread: "t", data: ["ship": "Ada"]))
+        _ = try await agent.respond(AgentInput(text: "Thanks", thread: "t"))
+        XCTAssertEqual(host.stdinSeen, ["Which is late?\n\n{\"ship\":\"Jürgen\"}", #"{"ship":"Ada"}"#, "Thanks"])
+        XCTAssertEqual(memory.turns["t"]?.filter { $0.role == "user" }.map(\.text), ["Which is late?", #"{"ship":"Ada"}"#, "Thanks"])   // as ToolAgent does
+    }
+
     func testLLMFakeCompletesAndStreamsThroughTheDefault() async throws {
         let llm = FakeLLM(replies: ["first", "second"])
         let req = CompletionRequest(messages: [Message(role: .user, content: [.text("a")]), Message(role: .assistant, content: [.text("first")]),

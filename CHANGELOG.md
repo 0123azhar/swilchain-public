@@ -14,6 +14,8 @@ Agents
   that answered with an empty text.
 - `HTTPLLM` keeps what a stream said before. A `null` in Anthropic's last usage report turned the input into zero tokens without
   a cost, and an empty tool call id in a later piece, which some OpenAI-compatible servers send, failed the turn.
+- The `data` of an `AgentInput` reaches every agent. `BackendAgent` and `A2AServer` left it out and answered as if it had not been
+  given. An A2A message with a file is refused, because no agent would see the file.
 
 Safety
 
