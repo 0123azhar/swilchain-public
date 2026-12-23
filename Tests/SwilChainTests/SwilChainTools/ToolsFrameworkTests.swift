@@ -92,6 +92,34 @@ final class ToolsFrameworkTests: Base {
         }
     }
 
+    // "no matches" for a glob that the tool's own description shows, for a folder whose name holds a glob's characters, and for a folder
+    // that does not exist. A model takes each for "nothing uses it".
+    func testASearchFindsWhatItsPathAndGlobName() throws {
+        let plain = Files.join(tmp, "plain"), repo = Files.join(tmp, "repo")
+        XCTAssertEqual(Sh.run(["git", "init", "-q", repo]).code, 0)
+        for root in [plain, repo] {
+            for file in ["App/MainView.swift", "App/Views/Deep/RowView.swift", "App/Views/Row.swift", "Tests/App/TestView.swift", "web/[id]/page.tsx", "web/i/page.tsx"] {
+                try Files.write(Files.join(root, file), "hello\n")
+            }
+            let reg = ToolRegistry(AgentFiles.tools(Workspace(root: root)))
+            func found(_ tool: String, _ args: JSON) throws -> [String] {
+                let lines = try reg.invoke(tool, args).lines
+                XCTAssertTrue(lines[0].hasPrefix("OK: \(lines.count - 1) "), "\(lines)")
+                return lines.dropFirst().map { $0.replacingOccurrences(of: "./", with: "").replacingOccurrences(of: ":1:hello", with: "") }.sorted()
+            }
+            for (path, glob, files) in [("", "App/**/*View.swift", ["App/MainView.swift", "App/Views/Deep/RowView.swift"]),
+                                        ("App", "App/**/*View.swift", ["App/MainView.swift", "App/Views/Deep/RowView.swift"]),
+                                        ("App", "Views/*.swift", ["App/Views/Row.swift"]), ("web/[id]", "*.tsx", ["web/[id]/page.tsx"]),
+                                        ("web/[id]", "", ["web/[id]/page.tsx"]), ("App/MainView.swift", "*.swift", ["App/MainView.swift"])] {
+                XCTAssertEqual(try found("file_search", ["pattern": "hello", "path": J(path), "glob": J(glob)]), files, "\(root) \(path) \(glob)")
+                XCTAssertEqual(try found("file_list", ["path": J(path), "glob": J(glob)]), files, "\(root) \(path) \(glob)")
+            }
+            XCTAssertEqual(try reg.invoke("file_search", ["pattern": "hello", "glob": "Views/*.swift"]), "OK: no matches")
+            XCTAssertEqual(try reg.invoke("file_search", ["pattern": "hello", "path": "Ap"]), "FAIL: Ap does not exist")
+            XCTAssertEqual(try reg.invoke("file_list", ["path": "Ap"]), "FAIL: Ap does not exist")
+        }
+    }
+
     // A line over the limit ended in the middle, and nothing said so: a model edits what it takes for the whole line.
     func testALineThatIsCutSaysSo() throws {
         let long = String(repeating: "a", count: 1_000)

@@ -16,6 +16,10 @@ Tools and retrieval
 
 - `file_read` and `file_search` say how much of a long line they left out. A line over 400 characters, or 260 in a search, just
   ended, and the model took what it saw for all of it.
+- `file_search` finds what its `path` and `glob` name. In a folder without git, a glob with a folder in it, such as the
+  `App/**/*View.swift` of the tool's own description, matched nothing. In a repository, the path "app/[id]" was searched as
+  "app/i" and "app/d". It and `file_list` now read a glob the same way, from the workspace or from `path`, and a path that does not
+  exist is a `FAIL`, not "no matches".
 
 ## 0.4.2
 
