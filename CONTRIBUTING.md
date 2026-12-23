@@ -2,7 +2,7 @@
 
 Before changing code, identify the founding principle that needs work and how a caller can verify the outcome.
 Once every principle is demonstrated and the required checks pass with zero known blockers, all contributors and
-coding agents stop making code changes. See [when development stops](AGENTS.md#when-development-stops).
+coding agents stop making code changes.
 
 ## What you need
 

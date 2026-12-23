@@ -11,4 +11,4 @@ The maintainer aims to acknowledge a report within 7 days and to agree a disclos
 ## Scope of maintenance
 
 Only the latest release receives security fixes. Maintainers investigate credible reports and document the affected
-behavior. Code changes follow the same [completion rule](AGENTS.md#when-development-stops) as all other development.
+behavior. Code changes follow the same completion rule as all other development.

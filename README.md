@@ -5,7 +5,7 @@ memory, tracing, state graphs and A2A. Each concept is its own library product b
 It is the framework azarga's Studio is built on.
 
 Development stops when every founding principle has been verified for the documented scope. The same
-[completion rule](AGENTS.md#when-development-stops) applies to maintainers, contributors and coding agents.
+completion rule applies to maintainers, contributors and coding agents.
 
 ## Use it
 
