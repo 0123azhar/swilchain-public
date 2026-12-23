@@ -24,9 +24,12 @@ public enum AgentFiles: Sendable {
         let from = max(1, min(offset, all.count + 1)), n = max(1, min(limit, maxRead)), to = min(all.count, from + n - 1)
         if all.isEmpty { return "OK: \(rel) is empty" }
         guard from <= all.count else { return "FAIL: \(rel) has \(all.count) lines" }
-        let body = (from...to).map { "\($0)\t\(all[$0 - 1].cut(400))" }.joined(separator: "\n")
+        let body = (from...to).map { "\($0)\t\(line(all[$0 - 1], 400))" }.joined(separator: "\n")
         return "OK: \(rel) lines \(from)-\(to) of \(all.count)" + (to < all.count ? " (offset=\(to + 1) for more)" : "") + "\n" + body
     }
+
+    /// At most `n` characters of a line. A longer one says how much is missing: a model must not take a part for the whole.
+    static func line(_ s: String, _ n: Int) -> String { s.count <= n ? s : "\(s.cut(n)) … cut, \(s.count - n) more characters" }
 
     @_spi(Internal) public static func write(_ full: String, _ rel: String, _ content: String) throws -> String {
         if Files.isDir(full) { throw SwilError.value("\(rel) is a folder") }
@@ -77,22 +80,30 @@ public enum AgentFiles: Sendable {
             && !known.out.components(separatedBy: "\0").contains { $0.hasPrefix("160000 ") }                      // and so is this, a submodule
     }
 
+    /// Whether a file under `rel` fits `glob`: by its name or, for a glob with folders, by its path from the root or from `rel`.
+    static func fits(_ glob: String, under rel: String) -> (String) -> Bool {
+        let rx = Glob.rx(glob)
+        if !glob.contains("/") { return { rx.test(($0 as NSString).lastPathComponent) } }
+        return { rx.test($0) || rel != "." && rx.test(String($0.dropFirst(rel.count + 1))) }
+    }
+
     /// Files under `rel` (git-ignored ones left out), optionally filtered by a glob (`*.swift`, `App/**/*View.swift`).
     @_spi(Internal) public static func list(_ root: String, _ rel: String, glob: String = "", limit: Int = 200) -> String {
+        let base = Files.join(root, rel)
+        guard Files.exists(base) else { return "FAIL: \(rel) does not exist" }
         var files: [String]
         if isRepo(root) {
             let r = Sh.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z", "--", rel])
             if !r.ok { return "FAIL: \(r.err.trimmed.cut(300))" }
             files = r.out.components(separatedBy: "\0").filter { !$0.isEmpty }
+        } else if !Files.isDir(base) {
+            files = [rel]
         } else {
-            let base = rel == "." ? root : Files.join(root, rel)
             files = (FileManager.default.enumerator(atPath: base)?.compactMap { $0 as? String } ?? [])
                 .filter { !Files.isDir(Files.join(base, $0)) }.map { rel == "." ? $0 : Files.join(rel, $0) }
         }
-        if !glob.isEmpty {
-            let rx = Glob.rx(glob), byName = !glob.contains("/")
-            files = files.filter { rx.test(byName ? ($0 as NSString).lastPathComponent : $0) }
-        }
+        files = files.filter { !Workspace.isGit($0) }
+        if !glob.isEmpty { files = files.filter(fits(glob, under: rel)) }
         files.sort()
         if files.isEmpty { return "OK: no files" + (glob.isEmpty ? "" : " match \(glob)") + " under \(rel)" }
         let n = max(1, min(limit, 500))
@@ -113,23 +124,37 @@ public enum AgentFiles: Sendable {
         var pattern = pattern, ignoreCase = ignoreCase
         while pattern.hasPrefix("(?i)") { pattern.removeFirst(4); ignoreCase = true }   // agents write PCRE; extended regex has no inline flags
         if pattern.isEmpty { return "FAIL: empty pattern" }
-        var r: ShResult
+        let base = Files.join(root, rel), glob = Files.isDir(base) ? glob : ""      // a file that is named needs no glob
+        guard Files.exists(base) else { return "FAIL: \(rel) does not exist" }
+        // --null: a path ends in a zero byte and is given as it is, also with a ":" or letters outside ASCII in it.
+        let options = ["-n", "-I", "-E", "--null"] + (ignoreCase ? ["-i"] : []), folders = glob.contains("/")
+        let r: ShResult, mine: (String) -> Bool
         if isRepo(root) {
-            // git quotes a path with letters outside ASCII unless told otherwise, and no file tool takes such a path back.
-            var args = ["git", "-C", root, "-c", "core.quotePath=false", "grep", "-n", "-I", "--untracked", "-E"] + (ignoreCase ? ["-i"] : []) + ["-e", pattern, "--"]
-            args.append(glob.isEmpty ? rel : ":(glob)" + (rel == "." ? "" : rel + "/") + (glob.contains("/") ? glob : "**/" + glob))
-            r = Sh.run(args, timeout: 60)
+            let under = rel == "." ? "" : rel.map { "\\*?[".contains($0) ? "\\\($0)" : "\($0)" }.joined() + "/"     // a folder can be named "[id]"
+            let paths = glob.isEmpty ? [rel] : folders ? [":(glob)" + under + glob, ":(glob)" + glob] : [":(glob)" + under + "**/" + glob]
+            r = Sh.run(["git", "-C", root, "grep", "--untracked"] + options + ["-e", pattern, "--"] + paths, timeout: 60)
+            mine = { rel == "." ? !$0.hasPrefix("../") : $0 == rel || $0.hasPrefix(rel + "/") }     // a glob can lead anywhere in the repository
         } else {
-            r = Sh.run(["/usr/bin/grep", "-rnIE"] + (ignoreCase ? ["-i"] : []) + (glob.isEmpty ? [] : ["--include", glob]) + ["-e", pattern, rel], cwd: root, timeout: 60)
+            // grep knows a file's name only; a glob with folders is checked against the paths that it finds
+            let name = glob.components(separatedBy: "/").last ?? "", fit = fits(glob, under: rel)
+            r = Sh.run(["/usr/bin/grep", "-r", "--exclude-dir", ".git"] + options + (glob.isEmpty ? [] : ["--include", name]) + ["-e", pattern, "--", rel], cwd: root, timeout: 60)
+            mine = { !folders || fit($0.hasPrefix("./") ? String($0.dropFirst(2)) : $0) }
         }
         let noGit = r.err.hasPrefix("xc")                        // xcrun or xcode-select: without developer tools `git` ends with 1, too
-        if r.code == 1, r.out.isEmpty, !noGit { return "OK: no matches" }
-        if r.code > 1 || noGit { return "FAIL: \(r.err.trimmed.cut(300))" }
-        let hits = r.out.lines.filter { !$0.isEmpty }, n = max(1, min(limit, 200))
-        let files = Set(hits.map { $0.split(separator: ":").first.map(String.init) ?? "" }).count
-        return "OK: \(hits.count) matches in \(files) files" + (hits.count > n ? " (first \(n); narrow with path or glob)" : "") + "\n"
-            + hits.prefix(n).map { $0.cut(260) }.joined(separator: "\n")
+        if !r.ok, r.code != 1 || noGit { return "FAIL: \(r.err.trimmed.cut(300))" }
+        var hits: [String] = [], files = Set<String>()
+        for hit in r.out.lines {
+            let path = String(hit.prefix { $0 != "\0" })
+            if path.isEmpty || !mine(path) { continue }
+            files.insert(path)
+            hits.append(hit.replacingOccurrences(of: "\0", with: ":"))
+        }
+        if hits.isEmpty { return "OK: no matches" }
+        let n = max(1, min(limit, 200))
+        return "OK: \(hits.count) matches in \(files.count) files" + (hits.count > n ? " (first \(n); narrow with path or glob)" : "") + "\n"
+            + hits.prefix(n).map { line($0, 260) }.joined(separator: "\n")
     }
+
     /// file_read, file_list, file_search, file_write and file_edit inside `ws`.
     public static func tools(_ ws: Workspace) -> [FunctionTool] {
         let root = ws.root
@@ -188,11 +213,14 @@ public struct Workspace: Sendable {
         let full = Files.resolve(Files.join(root, rel))
         guard full == root || full.hasPrefix(root + "/") else { throw SwilError.value("path escapes the repository") }
         let r = full == root ? "." : String(full.dropFirst(root.count + 1))
-        if r.lowercased() == ".git" || r.lowercased().hasPrefix(".git/") { throw SwilError.value("git internals are off limits") }   // the disk ignores case
+        if Self.isGit(r) { throw SwilError.value("git internals are off limits") }
         if w, r == "." { throw SwilError.value("the repository root cannot be modified as a whole") }
         if w { try checkWrite(r) }
         return (full, r)
     }
+
+    /// Whether a path lies in the `.git` of this folder or of a repository in it. The disk ignores case.
+    static func isGit(_ rel: String) -> Bool { rel.lowercased().components(separatedBy: "/").contains(".git") }
 }
 
 /// Path globs: `*` within a folder, `**/` any folders (also none), `**` anything.

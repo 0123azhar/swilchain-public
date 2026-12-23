@@ -81,7 +81,8 @@ public struct GitBlobHasher: FileHasher, Sendable {
     public init() {}
 
     public func hashes(root: String, _ files: [String]) -> [String: String] {
-        let uniq = Array(Set(files)).filter { Files.exists(Files.join(root, $0)) }.sorted()
+        // git answers nothing at all when one of them is a folder or cannot be read
+        let uniq = Set(files).filter { let f = Files.join(root, $0); return !Files.isDir(f) && FileManager.default.isReadableFile(atPath: f) }.sorted()
         guard !uniq.isEmpty else { return [:] }
         let r = Sh.run(["git", "-C", root, "hash-object", "--"] + uniq)
         let out = r.out.lines.map(\.trimmed).filter { !$0.isEmpty }

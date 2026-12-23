@@ -102,6 +102,20 @@ final class BackendsTests: XCTestCase {
         XCTAssertEqual(host.signals.last, "throttled c")
     }
 
+    // The CLI names a run that broke off in `subtype`, with `is_error` false and no result. It passed for a run that had nothing to say.
+    func testAClaudeRunThatBrokeOffIsAFailure() throws {
+        let host = FakeHost(), claude = ClaudeCodeBackend(name: "c", host: host)
+        for (line, why) in [(#"{"type":"result","subtype":"error_max_turns","is_error":false,"session_id":"S"}"#, "error_max_turns"),
+                            (#"{"type":"result","subtype":"error_during_execution","is_error":false,"errors":["tool crashed","gave up"]}"#, "tool crashed; gave up")] {
+            host.lines = [line]
+            let r = try claude.run(RunSpec(prompt: "p", cwd: "/tmp"), onSession: nil)
+            XCTAssertFalse(r.ok, why)
+            XCTAssertEqual(r.error, why)
+        }
+        host.lines = [#"{"type":"result","subtype":"success","is_error":false,"result":""}"#]
+        XCTAssertTrue(try claude.run(RunSpec(prompt: "p", cwd: "/tmp"), onSession: nil).ok)
+    }
+
     func testRetryingReadsItsLimitsFromTheHost() throws {
         let host = FakeHost()
         host.settingsValue.retry = (1, 3, 60)
@@ -142,6 +156,18 @@ final class BackendsTests: XCTestCase {
         XCTAssertEqual(resumed[resumed.firstIndex(of: "--resume")! + 1], "S")   // the second turn resumes the first turn's session
         _ = try await agent.respond(AgentInput(text: "three", thread: "t", fresh: true))
         XCTAssertNil(host.argsSeen[3].firstIndex(of: "--resume"))
+    }
+
+    // `AgentInput.data` never reached the CLI, so the agent answered without what it had been given.
+    func testABackendAgentPassesOnTheDataOfATurn() async throws {
+        let host = FakeHost(), memory = DictConversation()
+        host.lines = [ok]
+        let agent = BackendAgent(name: "helper", backend: ClaudeCodeBackend(name: "c", host: host), base: RunSpec(prompt: "", cwd: "/tmp"), memory: memory)
+        _ = try await agent.respond(AgentInput(text: "Which is late?", thread: "t", data: ["ship": "Jürgen"]))
+        _ = try await agent.respond(AgentInput(text: "", thread: "t", data: ["ship": "Ada"]))
+        _ = try await agent.respond(AgentInput(text: "Thanks", thread: "t"))
+        XCTAssertEqual(host.stdinSeen, ["Which is late?\n\n{\"ship\":\"Jürgen\"}", #"{"ship":"Ada"}"#, "Thanks"])
+        XCTAssertEqual(memory.turns["t"]?.filter { $0.role == "user" }.map(\.text), ["Which is late?", #"{"ship":"Ada"}"#, "Thanks"])   // as ToolAgent does
     }
 
     func testLLMFakeCompletesAndStreamsThroughTheDefault() async throws {

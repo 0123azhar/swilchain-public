@@ -45,7 +45,7 @@ System_Ext(x_github, "GitHub", "Hosts both repos, their pull requests and SwilCh
 Rel(owner, studio, "Queues work, approves releases, inspects runs", "SwiftUI app / studio CLI / owner MCP")
 Rel(studio, owner, "Sends approval requests and failure notices", "Notify (macOS notification [ASSUMPTION]) (async)")
 Rel(owner, x_claude, "Works with the game-studio plugin and owner tools", "Claude Code session")
-Rel(studio, swilchain, "Built on 12 of 13 products, pinned exact 0.4.0", "SwiftPM")
+Rel(studio, swilchain, "Built on 12 of 13 products, pinned to one exact release", "SwiftPM")
 Rel(studio, x_claude, "Spawns agent turns", "child process, stream-json stdout (async)")
 Rel(studio, x_codex, "Spawns agent turns#59; installs skills", "child process (exec / app-server) (async)")
 Rel(studio, x_gemini, "Spawns agent turns", "child process (async)")
@@ -107,7 +107,7 @@ Rel(x_a2a, st_cli, "Submits A2A tasks [ASSUMPTION: studio serve hosts Remote]", 
 Rel(st_app, st_core, "Calls in-process", "Swift")
 Rel(st_cli, st_core, "Calls in-process", "Swift")
 Rel(st_rolemcp, st_core, "Hosts role MCPServer from", "Swift")
-Rel(st_core, sc_lib, "Imports 12 products (@_exported, @_spi(Internal)), exact 0.4.0", "SwiftPM")
+Rel(st_core, sc_lib, "Imports 12 products (@_exported, @_spi(Internal)), exact pin", "SwiftPM")
 Rel(st_core, st_db, "Reads/writes work, wf, steps, spans, audit, evidence, approvals, leases", "SQLite WAL")
 Rel(st_core, st_caps, "Writes and reads capture artifacts", "JSON files")
 Rel(st_core, st_home, "Reads config and locates state", "filesystem, GAME_STUDIO_HOME")
@@ -418,7 +418,7 @@ System_Ext(x_github, "GitHub", "Hosts both repos, their pull requests and SwilCh
 System_Ext(x_fm, "Apple Foundation Models", "On-device Apple language model used by SwilChainFoundationModels (FoundationModelsLLM). Studio does not use it.")
 System_Ext(x_ghmcp, "github-mcp-server", "GitHub's MCP server#59; provides github_* tools (issues, PRs, actions, releases).")
 Rel(extdev, swilchain, "Imports library products", "SwiftPM")
-Rel(studio, swilchain, "Built on 12 of 13 products, pinned exact 0.4.0", "SwiftPM")
+Rel(studio, swilchain, "Built on 12 of 13 products, pinned to one exact release", "SwiftPM")
 Rel(studio, x_ghmcp, "Proxies github_* tools", "MCP JSON-RPC stdio")
 Rel(x_ghmcp, x_github, "Calls GitHub API", "HTTPS REST/GraphQL")
 Rel(x_github, swilchain, "Hosts the source and tagged releases", "git over HTTPS (async)")
@@ -451,7 +451,7 @@ System_Boundary(boundary, "SwilChain") {
 Rel(x_claude, x_llmapi, "Requests model completions", "HTTPS [ASSUMPTION]")
 Rel(x_codex, x_llmapi, "Requests model completions", "HTTPS [ASSUMPTION]")
 Rel(x_gemini, x_llmapi, "Requests model completions", "HTTPS [ASSUMPTION]")
-Rel(st_core, sc_lib, "Imports 12 products (@_exported, @_spi(Internal)), exact 0.4.0", "SwiftPM")
+Rel(st_core, sc_lib, "Imports 12 products (@_exported, @_spi(Internal)), exact pin", "SwiftPM")
 Rel(st_core, x_claude, "Spawns agent turn", "child process, stream-json (async)")
 Rel(st_core, x_codex, "Spawns agent turn", "child process (async)")
 Rel(st_core, x_gemini, "Spawns agent turn", "child process (async)")
@@ -902,7 +902,7 @@ Rel(owner, studio, "Queues work, approves releases, inspects runs", "SwiftUI app
 Rel(studio, owner, "Sends approval requests and failure notices", "Notify (macOS notification [ASSUMPTION]) (async)")
 Rel(owner, x_claude, "Works with the game-studio plugin and owner tools", "Claude Code session")
 Rel(extdev, swilchain, "Imports library products", "SwiftPM")
-Rel(studio, swilchain, "Built on 12 of 13 products, pinned exact 0.4.0", "SwiftPM")
+Rel(studio, swilchain, "Built on 12 of 13 products, pinned to one exact release", "SwiftPM")
 Rel(studio, x_claude, "Spawns agent turns", "child process, stream-json stdout (async)")
 Rel(studio, x_codex, "Spawns agent turns#59; installs skills", "child process (exec / app-server) (async)")
 Rel(studio, x_gemini, "Spawns agent turns", "child process (async)")
@@ -1346,7 +1346,7 @@ UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 | azarga Studio (`studio`) | Owner (`owner`) | Sends approval requests and failure notices | Notify (macOS notification [ASSUMPTION]) | Async | 1 | — |
 | Owner (`owner`) | Claude Code CLI (`x_claude`) | Works with the game-studio plugin and owner tools | Claude Code session | Sync | 1 | — |
 | Framework consumer (`extdev`) | SwilChain (`swilchain`) | Imports library products | SwiftPM | Sync | 1 | — |
-| azarga Studio (`studio`) | SwilChain (`swilchain`) | Built on 12 of 13 products, pinned exact 0.4.0 | SwiftPM | Sync | 1 | — |
+| azarga Studio (`studio`) | SwilChain (`swilchain`) | Built on 12 of 13 products, pinned to one exact release | SwiftPM | Sync | 1 | — |
 | azarga Studio (`studio`) | Claude Code CLI (`x_claude`) | Spawns agent turns | child process, stream-json stdout | Async | 1 | — |
 | azarga Studio (`studio`) | Codex CLI (`x_codex`) | Spawns agent turns; installs skills | child process (exec / app-server) | Async | 1 | — |
 | azarga Studio (`studio`) | Gemini CLI (`x_gemini`) | Spawns agent turns | child process | Async | 1 | — |
@@ -1373,7 +1373,7 @@ UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="1")
 | Studio App (`st_app`) | StudioCore (`st_core`) | Calls in-process | Swift | Sync | 2 | — |
 | studio CLI (`st_cli`) | StudioCore (`st_core`) | Calls in-process | Swift | Sync | 2 | — |
 | Role MCP server (`st_rolemcp`) | StudioCore (`st_core`) | Hosts role MCPServer from | Swift | Sync | 2 | — |
-| StudioCore (`st_core`) | SwilChain libraries (`sc_lib`) | Imports 12 products (@_exported, @_spi(Internal)), exact 0.4.0 | SwiftPM | Sync | 2 | — |
+| StudioCore (`st_core`) | SwilChain libraries (`sc_lib`) | Imports 12 products (@_exported, @_spi(Internal)), exact pin | SwiftPM | Sync | 2 | — |
 | StudioCore (`st_core`) | studio.db (`st_db`) | Reads/writes work, wf, steps, spans, audit, evidence, approvals, leases | SQLite WAL | Sync | 2 | — |
 | StudioCore (`st_core`) | Capture artifacts (`st_caps`) | Writes and reads capture artifacts | JSON files | Sync | 2 | — |
 | StudioCore (`st_core`) | Studio home (`st_home`) | Reads config and locates state | filesystem, GAME_STUDIO_HOME | Sync | 2 | — |
@@ -1709,7 +1709,7 @@ Scope: SwilChain (`swilchain`)
 
 **Context.** Studio is the first client; the framework must stay reusable.
 
-**Decision.** Framework targets never read Studio config/DB; configuration is injected via init. Studio pins SwilChain exact 0.4.0 and reaches internals only via @_spi(Internal).
+**Decision.** Framework targets never read Studio config/DB; configuration is injected via init. Studio pins one exact SwilChain release and reaches internals only via @_spi(Internal).
 
 **Consequences.** Clean boundary enforced by FrameworkRulesTests; upgrades need a deliberate pin bump and contract tests.
 
@@ -1819,7 +1819,7 @@ Source: `docs/architecture/swilchain-azarga-architecture.excalidraw` (435 elemen
 | e0–e14 (Package.swift deps) | component relationships in sc_lib (+ implicit Core deps) |
 | e15–e17 | `sc_consumer → sc_lib/sc_core`, `sc_checks → sc_tests/sc_consumer` |
 | *_uses texts (blue Studio notes) | relationships `wiring/workflow/experts/sched/providers/mcpserver/ownerside/bridges/agenttools/dbmod/captures → sc_*` |
-| v1 (StudioCore imports 12 products, exact 0.4.0) | `st_core → sc_lib`, `studio → swilchain` |
+| v1 (StudioCore imports 12 products, exact pin) | `st_core → sc_lib`, `studio → swilchain` |
 | zone1 title, owner, app, cli, wiring | `studio`, `owner`, `st_app`, `st_cli`, `wiring` |
 | sched, workflow, experts, providers, ownerside, agenttools, mcpserver, bridges, db, approvals, proof, board, captures, diag, misc | StudioCore components (db → `dbmod`) |
 | e18–e21, e33–e46 | container/component relationships of the same names |
@@ -1958,7 +1958,7 @@ workspace "SwilChain + azarga Studio — C4 model" "azarga Studio is a local, ow
             properties {
                 "technology" "Swift 6, SwiftUI, macOS 14+"
                 "owner" "azarga (0123azhar/azarga, studio/app)"
-                "pin" "SwilChain exact 0.4.0"
+                "pin" "one exact SwilChain release (Package.swift)"
                 "size" "StudioCore 16.1k loc / 71 files; StudioApp 7.2k loc / 10 files"
                 "verified" "azarga 986ffc3, 2026-12-01"
             }
@@ -2250,7 +2250,7 @@ workspace "SwilChain + azarga Studio — C4 model" "azarga Studio is a local, ow
         studio -> owner "Sends approval requests and failure notices" "Notify (macOS notification [ASSUMPTION])" "Async"
         owner -> x_claude "Works with the game-studio plugin and owner tools" "Claude Code session" "Sync"
         extdev -> swilchain "Imports library products" "SwiftPM" "Sync"
-        studio -> swilchain "Built on 12 of 13 products, pinned exact 0.4.0" "SwiftPM" "Sync"
+        studio -> swilchain "Built on 12 of 13 products, pinned to one exact release" "SwiftPM" "Sync"
         studio -> x_claude "Spawns agent turns" "child process, stream-json stdout" "Async"
         studio -> x_codex "Spawns agent turns; installs skills" "child process (exec / app-server)" "Async"
         studio -> x_gemini "Spawns agent turns" "child process" "Async"
@@ -2277,7 +2277,7 @@ workspace "SwilChain + azarga Studio — C4 model" "azarga Studio is a local, ow
         st_app -> st_core "Calls in-process" "Swift" "Sync"
         st_cli -> st_core "Calls in-process" "Swift" "Sync"
         st_rolemcp -> st_core "Hosts role MCPServer from" "Swift" "Sync"
-        st_core -> sc_lib "Imports 12 products (@_exported, @_spi(Internal)), exact 0.4.0" "SwiftPM" "Sync"
+        st_core -> sc_lib "Imports 12 products (@_exported, @_spi(Internal)), exact pin" "SwiftPM" "Sync"
         st_core -> st_db "Reads/writes work, wf, steps, spans, audit, evidence, approvals, leases" "SQLite WAL" "Sync"
         st_core -> st_caps "Writes and reads capture artifacts" "JSON files" "Sync"
         st_core -> st_home "Reads config and locates state" "filesystem, GAME_STUDIO_HOME" "Sync"
@@ -2676,7 +2676,7 @@ System_Ext(x_github, "GitHub", "Hosts both repos, their pull requests and SwilCh
 Rel(owner, studio, "Queues work, approves releases, inspects runs", "SwiftUI app / studio CLI / owner MCP")
 Rel(studio, owner, "Sends approval requests and failure notices", "Notify (macOS notification [ASSUMPTION])", $tags="async")
 Rel(owner, x_claude, "Works with the game-studio plugin and owner tools", "Claude Code session")
-Rel(studio, swilchain, "Built on 12 of 13 products, pinned exact 0.4.0", "SwiftPM")
+Rel(studio, swilchain, "Built on 12 of 13 products, pinned to one exact release", "SwiftPM")
 Rel(studio, x_claude, "Spawns agent turns", "child process, stream-json stdout", $tags="async")
 Rel(studio, x_codex, "Spawns agent turns; installs skills", "child process (exec / app-server)", $tags="async")
 Rel(studio, x_gemini, "Spawns agent turns", "child process", $tags="async")
@@ -2741,7 +2741,7 @@ Rel(x_a2a, st_cli, "Submits A2A tasks [ASSUMPTION: studio serve hosts Remote]", 
 Rel(st_app, st_core, "Calls in-process", "Swift")
 Rel(st_cli, st_core, "Calls in-process", "Swift")
 Rel(st_rolemcp, st_core, "Hosts role MCPServer from", "Swift")
-Rel(st_core, sc_lib, "Imports 12 products (@_exported, @_spi(Internal)), exact 0.4.0", "SwiftPM")
+Rel(st_core, sc_lib, "Imports 12 products (@_exported, @_spi(Internal)), exact pin", "SwiftPM")
 Rel(st_core, st_db, "Reads/writes work, wf, steps, spans, audit, evidence, approvals, leases", "SQLite WAL")
 Rel(st_core, st_caps, "Writes and reads capture artifacts", "JSON files")
 Rel(st_core, st_home, "Reads config and locates state", "filesystem, GAME_STUDIO_HOME")
@@ -3063,7 +3063,7 @@ System_Ext(x_github, "GitHub", "Hosts both repos, their pull requests and SwilCh
 System_Ext(x_fm, "Apple Foundation Models", "On-device Apple language model used by SwilChainFoundationModels (FoundationModelsLLM). Studio does not use it.")
 System_Ext(x_ghmcp, "github-mcp-server", "GitHub's MCP server; provides github_* tools (issues, PRs, actions, releases).", $tags="indirect")
 Rel(extdev, swilchain, "Imports library products", "SwiftPM")
-Rel(studio, swilchain, "Built on 12 of 13 products, pinned exact 0.4.0", "SwiftPM")
+Rel(studio, swilchain, "Built on 12 of 13 products, pinned to one exact release", "SwiftPM")
 Rel(studio, x_ghmcp, "Proxies github_* tools", "MCP JSON-RPC stdio")
 Rel(x_ghmcp, x_github, "Calls GitHub API", "HTTPS REST/GraphQL")
 Rel(x_github, swilchain, "Hosts the source and tagged releases", "git over HTTPS", $tags="async")
@@ -3099,7 +3099,7 @@ System_Boundary(boundary, "SwilChain") {
 Rel(x_claude, x_llmapi, "Requests model completions", "HTTPS [ASSUMPTION]")
 Rel(x_codex, x_llmapi, "Requests model completions", "HTTPS [ASSUMPTION]")
 Rel(x_gemini, x_llmapi, "Requests model completions", "HTTPS [ASSUMPTION]")
-Rel(st_core, sc_lib, "Imports 12 products (@_exported, @_spi(Internal)), exact 0.4.0", "SwiftPM")
+Rel(st_core, sc_lib, "Imports 12 products (@_exported, @_spi(Internal)), exact pin", "SwiftPM")
 Rel(st_core, x_claude, "Spawns agent turn", "child process, stream-json", $tags="async")
 Rel(st_core, x_codex, "Spawns agent turn", "child process", $tags="async")
 Rel(st_core, x_gemini, "Spawns agent turn", "child process", $tags="async")
@@ -3538,7 +3538,7 @@ Rel(owner, studio, "Queues work, approves releases, inspects runs", "SwiftUI app
 Rel(studio, owner, "Sends approval requests and failure notices", "Notify (macOS notification [ASSUMPTION])", $tags="async")
 Rel(owner, x_claude, "Works with the game-studio plugin and owner tools", "Claude Code session")
 Rel(extdev, swilchain, "Imports library products", "SwiftPM")
-Rel(studio, swilchain, "Built on 12 of 13 products, pinned exact 0.4.0", "SwiftPM")
+Rel(studio, swilchain, "Built on 12 of 13 products, pinned to one exact release", "SwiftPM")
 Rel(studio, x_claude, "Spawns agent turns", "child process, stream-json stdout", $tags="async")
 Rel(studio, x_codex, "Spawns agent turns; installs skills", "child process (exec / app-server)", $tags="async")
 Rel(studio, x_gemini, "Spawns agent turns", "child process", $tags="async")

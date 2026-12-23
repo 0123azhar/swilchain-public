@@ -25,8 +25,9 @@ public actor BackendAgent: Agent {
         self.queue = queue
     }
 
-    /// One turn. A run that failed throws its error. A cancelled turn throws `CancellationError`: a CLI at work is ended, and a turn that
-    /// waits for the one before it does not start. Neither adds anything to the memory.
+    /// One turn. The prompt is the input's text, then its `data` as JSON. A run that failed throws its error. A cancelled turn throws
+    /// `CancellationError`: a CLI at work is ended, and a turn that waits for the one before it does not start. Neither adds anything to
+    /// the memory.
     public func respond(_ input: AgentInput) async throws -> AgentOutput {
         // A backend run is opaque to capture: its turn, the boundary and the backend's own attempt records, nothing inside.
         // The run's reported usage is the turn's cost, recorded once on its end (a failed run spent tokens too).
@@ -39,7 +40,8 @@ public actor BackendAgent: Agent {
             try Task.checkCancellation()               // a run that finished after the cancellation does not complete the turn
             guard r.ok else { throw SwilError.runtime(r.error.isEmpty ? "\(engine) run failed" : r.error) }
             if let m = memory {
-                try await m.append(input.thread, [ChatTurn(role: "user", text: input.text, at: asked), ChatTurn(role: "assistant", text: r.text, at: now())])
+                let question = input.text.trimmed.isEmpty ? input.data?.readable() ?? input.text : input.text      // data alone is remembered as its JSON
+                try await m.append(input.thread, [ChatTurn(role: "user", text: question, at: asked), ChatTurn(role: "assistant", text: r.text, at: now())])
                 try await m.setSession(input.thread, id: r.sessionId, backend: engine, at: now())
             }
             cap?.end(nil, usage: usage)
@@ -54,7 +56,7 @@ public actor BackendAgent: Agent {
     /// first): Swift 6.1.2 crashed and Swift 6.3.3 hung compiling the function that held both.
     private func run(_ input: AgentInput, asked: Double, capture: CaptureScope?) async throws -> RunResult {
         var spec = base
-        spec.prompt = input.text
+        spec.prompt = [input.text, input.data?.readable() ?? ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         if let capture { spec.capture = capture }
         let engine = backend.name
         if !input.fresh, let m = memory { spec.resumeId = try await m.resumeId(input.thread, backend: engine, now: asked) }

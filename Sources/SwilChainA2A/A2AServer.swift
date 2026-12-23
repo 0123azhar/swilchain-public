@@ -2,7 +2,8 @@
 //   GET  /.well-known/agent-card.json   the Agent Card (header or query A2A-Version: 0.3 gives the v0.3 card)
 //   POST <card.path>                    JSON-RPC 2.0, for the client the host authenticated
 // Methods: SendMessage, GetTask, ListTasks, CancelTask (v0.3: message/send, tasks/get, tasks/cancel). No streaming or push.
-// A text message is one agent turn; turns run one at a time on one consumer task, at most `maxWaiting` unfinished. A data part
+// A text message is one agent turn; its data parts come along as the input's `data`, and one with a file is refused. Turns run one
+// at a time on one consumer task, at most `maxWaiting` unfinished. A data part
 // {"tool": NAME, "args": {...}} runs one host tool at once (when the host gives `tool`). SendMessage waits up to `waitCap` seconds;
 // a longer turn comes back WORKING and the caller polls GetTask. The agent keeps one conversation and its thread is the contextId:
 // a turn continues it only when its client and contextId are the previous turn's, otherwise it starts fresh (AgentInput.fresh).
@@ -321,15 +322,18 @@ public final class A2AServer: Sendable {
                         : "that task is still running; poll GetTask", v1: v1)
         }
         let text = parts.compactMap { $0["text"].str }.joined(separator: "\n").trimmed
-        let call = tool == nil ? nil : parts.first { $0["data"]["tool"].str != nil }?["data"]
+        let given = parts.map { $0["data"] }.filter { !$0.isNull }
+        let call = tool == nil ? nil : given.first { $0["tool"].str != nil }
+        let data: JSON? = call ?? (given.count > 1 ? .array(given) : given.first)
         guard call != nil || !text.isEmpty else {
             return fail(id, -32005, tool == nil ? "send a text part" : "send a text part, or a data part {\"tool\": NAME, \"args\": {...}}", v1: v1)
         }
-        guard text.count <= maxText, (call?.dump().count ?? 0) <= maxText else { return fail(id, -32602, "message is longer than \(maxText) characters", v1: v1) }
+        guard parts.allSatisfy({ $0["text"].str != nil || !$0["data"].isNull }) else { return fail(id, -32005, "this agent reads only text and data parts", v1: v1) }
+        guard text.count <= maxText, (data?.dump().count ?? 0) <= maxText else { return fail(id, -32602, "message is longer than \(maxText) characters", v1: v1) }
         let ctx = m["contextId"].s.isEmpty ? UUID().uuidString.lowercased() : m["contextId"].s.cut(100)
         let tid = UUID().uuidString.lowercased()
         var t: JSON = ["id": J(tid), "context": J(ctx), "client": J(client), "created": .double(now()), "at": .double(now()),
-                       "user": ["id": J(m["messageId"].s.cut(100)), "text": J(text), "data": call ?? .null]]
+                       "user": ["id": J(m["messageId"].s.cut(100)), "text": J(text), "data": data ?? .null]]
         let hist = Self.historyLength(p)
 
         if let c = call, let run = tool {                         // host tool: quick, answered at once
@@ -392,6 +396,7 @@ public final class A2AServer: Sendable {
         guard let t = started else { return }
         var state = "completed", reply: String
         var input = AgentInput(text: t["user"]["text"].s, thread: t["context"].s, fresh: t["fresh"].truthy)
+        if !t["user"]["data"].isNull { input.data = t["user"]["data"] }
         input.onlyThisTurn = true                                 // somebody else's turn in between does not end a client's conversation
         do { reply = try await agent.respond(input).passedOn }
         catch { state = "failed"; reply = failed + "\(error)" }
@@ -420,7 +425,12 @@ public final class A2AServer: Sendable {
 
     func list(_ id: JSON, _ p: JSON, client: String) async -> Reply {
         let want = p["status"].s.replacingOccurrences(of: "TASK_STATE_", with: "").lowercased().replacingOccurrences(of: "_", with: "-")
-        let after = p["statusTimestampAfter"].str.flatMap { ISO8601DateFormatter().date(from: $0)?.timeIntervalSince1970 } ?? 0
+        let time = p["statusTimestampAfter"], styles = [false, true].map { Date.ISO8601FormatStyle(includingFractionalSeconds: $0) }
+        var after = 0.0
+        if !time.isNull, time != "" {
+            guard let date = styles.lazy.compactMap({ try? $0.parse(time.s) }).first else { return fail(id, -32602, "statusTimestampAfter is not an ISO 8601 time") }
+            after = date.timeIntervalSince1970
+        }
         let all = await store.load()["tasks"].obj.values.filter {
             $0["client"].s == client && (p["contextId"].s.isEmpty || $0["context"].s == p["contextId"].s)
                 && (want.isEmpty || want == "unspecified" || $0["state"].s == want) && $0["at"].dbl > after
@@ -447,8 +457,9 @@ public final class A2AServer: Sendable {
     /// A stored task as an A2A Task: v1.0 enums (TASK_STATE_*, ROLE_*) and oneof parts, or v0.3 lowercase states and `kind`.
     private static func wire(_ t: JSON, v1: Bool, history: Int?, artifacts: Bool = true) -> JSON {
         let st = t["state"].s
-        let user = message(t["user"]["id"].s, t, agent: false,
-                           [t["user"]["data"].isNull ? part(t["user"]["text"].s, v1) : (v1 ? ["data": t["user"]["data"]] : ["kind": "data", "data": t["user"]["data"]])], v1)
+        let text = t["user"]["text"].s, data = t["user"]["data"]
+        let sent = (text.isEmpty && !data.isNull ? [] : [part(text, v1)]) + (data.isNull ? [] : [v1 ? ["data": data] : ["kind": "data", "data": data]])
+        let user = message(t["user"]["id"].s, t, agent: false, sent, v1)
         var msgs = [user]
         var status: JSON = ["state": J(v1 ? "TASK_STATE_" + st.uppercased().replacingOccurrences(of: "-", with: "_") : st),
                             "timestamp": J(ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: t["at"].dbl)))]

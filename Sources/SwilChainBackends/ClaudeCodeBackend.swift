@@ -91,8 +91,10 @@ public struct ClaudeCodeBackend: SyncAgentBackend {
         res.costUsd = final["total_cost_usd"].optDbl
         res.text = final["result"].isNull ? "" : final["result"].description
         res.sessionId = final["session_id"].str ?? sid
-        if !final.truthy || final["is_error"].truthy || code != 0 || !why.isEmpty {
-            res.error = firstNonEmpty(why, res.text.cut(400), res.error, err.tail(400), "exit \(code)")
+        let broken = final["subtype"].s.hasPrefix("error") ? final["subtype"].s : ""       // error_max_turns, …: no result, and `is_error` may be false
+        if !final.truthy || final["is_error"].truthy || !broken.isEmpty || code != 0 || !why.isEmpty {
+            let told = final["errors"].strings.joined(separator: "; ")
+            res.error = firstNonEmpty(why, res.text.cut(400), told.cut(400), broken, res.error, err.tail(400), "exit \(code)")
             if Backends.throttleRx.test(res.error), !Backends.authRx.test(res.error) { res.throttled = true }
             res.needsAuth = Backends.authRx.test(res.error)
             if res.throttled { try host.observer.throttled(name, resetsAt: res.resetsAt, res.error.cut(120)) }

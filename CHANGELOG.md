@@ -1,5 +1,51 @@
 # SwilChain changelog
 
+## 0.4.3
+
+More promises of the documentation that the code did not keep. Each fix has a test that fails on 0.4.2.
+
+### Fixed
+
+Agents
+
+- A `Blackboard` note about a folder, or about a file that cannot be read, no longer costs all the others. None was stored, and
+  none was handed on.
+- A `ClaudeCodeBackend` run that the CLI ended early (`error_max_turns`, `error_during_execution`) has failed. It counted as a run
+  that answered with an empty text.
+- `HTTPLLM` keeps what a stream said before. A `null` in Anthropic's last usage report turned the input into zero tokens without
+  a cost, and an empty tool call id in a later piece, which some OpenAI-compatible servers send, failed the turn.
+- The `data` of an `AgentInput` reaches every agent. `BackendAgent` and `A2AServer` left it out and answered as if it had not been
+  given. An A2A message with a file is refused, because no agent would see the file.
+- `A2ARemoteAgent` keeps the conversation of each thread. It forgot all of them when the 101st began.
+- `A2AServer` lists tasks from the time asked also when it is given with fractions of a second, and refuses one that is no time. It
+  ignored both and listed every task.
+
+Safety
+
+- `Redactor.standard`, and with it `RedactingGuardrail`, the terminal, the web tools and the traces, hides a private key to its
+  end and a bearer token with "+", "/", "~" or "=" in it as a whole. It hid the first line of a key and left the key itself. It
+  also knows GitHub's fine-grained tokens and Google's API keys.
+- `file_search` stays in the workspace whatever its glob says. When the workspace is a folder inside a repository, the glob
+  `../../*.txt` read the files around it.
+- The file tools leave every `.git` alone, also the one of a repository inside the workspace. Its hooks could be written, and in a
+  folder without git a search read its `config`, which can hold a token.
+- The terminal hides a secret also when it goes on in the next row of the screen, which is 200 columns wide, and when its first
+  line is among those that a reply leaves out. The rest of a long token, or the end of a private key, was shown.
+
+Tools and retrieval
+
+- `file_read` and `file_search` say how much of a long line they left out. A line over 400 characters, or 260 in a search, just
+  ended, and the model took what it saw for all of it.
+- `file_search` finds what its `path` and `glob` name. In a folder without git, a glob with a folder in it, such as the
+  `App/**/*View.swift` of the tool's own description, matched nothing. In a repository, the path "app/[id]" was searched as
+  "app/i" and "app/d". It and `file_list` now read a glob the same way, from the workspace or from `path`, and a path that does not
+  exist is a `FAIL`, not "no matches".
+- A document that a filter excludes when it is ingested again leaves the index. Its earlier text stayed and was found.
+- `WebDocumentLoader` loads a page of developer.apple.com whose address has a "#" or a "?" in it.
+- An MCP server's error without a message is a failure. The tool call was an "OK" with nothing in it.
+- `WebDocumentLoader` reads a page to its end. A "<" in a script, as in `if (a < b)`, hid everything after it, so that most of the
+  page was missing or the page had "no readable text". What a page has commented out stays out.
+
 ## 0.4.2
 
 This release keeps promises that the documentation already made. Each fix has a test that fails on 0.4.1.

@@ -201,7 +201,6 @@ public actor A2ARemoteAgent: Agent {
     public nonisolated let name: String
     let client: A2AClient
     private var contexts: [String: String] = [:]
-    static let maxThreads = 100
 
     /// Wraps the client as a named agent with a context for each conversation thread.
     public init(name: String, client: A2AClient) {
@@ -211,7 +210,6 @@ public actor A2ARemoteAgent: Agent {
 
     public func respond(_ input: AgentInput) async throws -> AgentOutput {
         let ctx = (input.fresh ? nil : contexts[input.thread]) ?? UUID().uuidString.lowercased()
-        if contexts[input.thread] == nil, contexts.count >= Self.maxThreads { contexts.removeAll() }
         contexts[input.thread] = ctx
         let task = try await client.send(input.text, data: input.data, contextId: ctx)
         let state = A2AClient.state(task), reply = A2AClient.reply(task)

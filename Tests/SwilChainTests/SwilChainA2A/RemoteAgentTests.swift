@@ -234,6 +234,16 @@ final class RemoteAgentTests: XCTestCase {
         XCTAssertEqual(A2AClient.reply(task("COMPLETED", "All done.", made: ["the report"])), "the report")
     }
 
+    // The agent forgot every conversation when the 101st one began, and each of them went on without what had been said in it.
+    func testEveryThreadKeepsItsConversationHoweverManyThereAre() async throws {
+        let (client, calls) = client([["message": ["parts": [["text": "ok"]]]]]), agent = A2ARemoteAgent(name: "r", client: client)
+        for thread in 0...150 { _ = try await agent.respond(AgentInput(text: "hi", thread: "\(thread)")) }
+        for thread in 0...150 { _ = try await agent.respond(AgentInput(text: "and?", thread: "\(thread)")) }
+        let contexts = named(calls).map { $0[0] }
+        XCTAssertEqual(Array(contexts.prefix(151)), Array(contexts.suffix(151)))
+        XCTAssertEqual(Set(contexts).count, 151)
+    }
+
     // Model providers accept ASCII letters, digits, "_" and "-" in a tool name, at most 64 of them. Names that lose letters stay apart.
     func testAnyCardGivesAToolNameThatProvidersAccept() {
         let (client, _) = client([[:]])

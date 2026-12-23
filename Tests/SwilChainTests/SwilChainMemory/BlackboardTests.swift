@@ -37,6 +37,18 @@ final class BlackboardTests: Base {
         XCTAssertEqual(try Blocking.wait { try await store.notes(scope: "app", run: 0, shared: ["map"], limit: 10) }.map(\.text), ["alarm fires"])   // same place: replaced
     }
 
+    // One note about a folder made git refuse the whole list, so no note was stored, and none was handed on.
+    func testANoteAboutAFolderCostsNoOtherNote() throws {
+        try Files.write(Files.join(tmp, "Sources/A.swift"), "a")
+        try Files.write(Files.join(tmp, "locked.txt"), "x")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: Files.join(tmp, "locked.txt"))
+        XCTAssertEqual(GitBlobHasher().hashes(root: tmp, ["Sources", "Sources/A.swift", "locked.txt", "gone.swift"]).keys.sorted(), ["Sources/A.swift"])
+        let board = Blackboard(store: InMemoryNoteStore())
+        let notes: JSON = [["kind": "map", "file": "Sources", "text": "all the sources"], ["kind": "map", "file": "Sources/A.swift", "text": "alarm scheduling"]]
+        XCTAssertEqual(board.record(run: 1, scope: "app", author: "build", backend: "sim", root: tmp, notes), 1)
+        XCTAssertEqual(board.recall(run: 2, scope: "app", root: tmp, query: "alarm").map(\.file), ["Sources/A.swift"])
+    }
+
     // Retention per scope: notes older than keepDays go, the newest maxEntries stay, other scopes are untouched. Recall: k notes
     // at most, and a line that would pass maxChars ends the list (a line that exactly fills it is kept).
     func testRetentionAndRecallBoundaries() async throws {

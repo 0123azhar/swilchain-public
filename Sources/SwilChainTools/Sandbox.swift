@@ -1,4 +1,4 @@
-// The macOS sandbox for agent commands (sandbox-exec): writes only inside the root folder (never `.git`) and build caches, no reads of
+// The macOS sandbox for agent commands (sandbox-exec): writes only inside the root folder (never its `.git`) and build caches, no reads of
 // credentials or of the host's own data, no network unless the policy allows it.
 @_exported @_spi(Internal) import SwilChainCore
 import Foundation

@@ -92,6 +92,45 @@ final class ToolsFrameworkTests: Base {
         }
     }
 
+    // "no matches" for a glob that the tool's own description shows, for a folder whose name holds a glob's characters, and for a folder
+    // that does not exist. A model takes each for "nothing uses it".
+    func testASearchFindsWhatItsPathAndGlobName() throws {
+        let plain = Files.join(tmp, "plain"), repo = Files.join(tmp, "repo")
+        XCTAssertEqual(Sh.run(["git", "init", "-q", repo]).code, 0)
+        for root in [plain, repo] {
+            for file in ["App/MainView.swift", "App/Views/Deep/RowView.swift", "App/Views/Row.swift", "Tests/App/TestView.swift", "web/[id]/page.tsx", "web/i/page.tsx"] {
+                try Files.write(Files.join(root, file), "hello\n")
+            }
+            let reg = ToolRegistry(AgentFiles.tools(Workspace(root: root)))
+            func found(_ tool: String, _ args: JSON) throws -> [String] {
+                let lines = try reg.invoke(tool, args).lines
+                XCTAssertTrue(lines[0].hasPrefix("OK: \(lines.count - 1) "), "\(lines)")
+                return lines.dropFirst().map { $0.replacingOccurrences(of: "./", with: "").replacingOccurrences(of: ":1:hello", with: "") }.sorted()
+            }
+            for (path, glob, files) in [("", "App/**/*View.swift", ["App/MainView.swift", "App/Views/Deep/RowView.swift"]),
+                                        ("App", "App/**/*View.swift", ["App/MainView.swift", "App/Views/Deep/RowView.swift"]),
+                                        ("App", "Views/*.swift", ["App/Views/Row.swift"]), ("web/[id]", "*.tsx", ["web/[id]/page.tsx"]),
+                                        ("web/[id]", "", ["web/[id]/page.tsx"]), ("App/MainView.swift", "*.swift", ["App/MainView.swift"])] {
+                XCTAssertEqual(try found("file_search", ["pattern": "hello", "path": J(path), "glob": J(glob)]), files, "\(root) \(path) \(glob)")
+                XCTAssertEqual(try found("file_list", ["path": J(path), "glob": J(glob)]), files, "\(root) \(path) \(glob)")
+            }
+            XCTAssertEqual(try reg.invoke("file_search", ["pattern": "hello", "glob": "Views/*.swift"]), "OK: no matches")
+            XCTAssertEqual(try reg.invoke("file_search", ["pattern": "hello", "path": "Ap"]), "FAIL: Ap does not exist")
+            XCTAssertEqual(try reg.invoke("file_list", ["path": "Ap"]), "FAIL: Ap does not exist")
+        }
+    }
+
+    // A line over the limit ended in the middle, and nothing said so: a model edits what it takes for the whole line.
+    func testALineThatIsCutSaysSo() throws {
+        let long = String(repeating: "a", count: 1_000)
+        try Files.write(Files.join(tmp, "a.txt"), long + "\nb\n" + long.cut(400) + "\n")
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: tmp)))
+        XCTAssertEqual(try reg.invoke("file_read", ["path": "a.txt"]),
+                       "OK: a.txt lines 1-3 of 3\n1\t\(long.cut(400)) … cut, 600 more characters\n2\tb\n3\t\(long.cut(400))")
+        let hit = try reg.invoke("file_search", ["pattern": "^a", "glob": "a.txt"]).lines.dropFirst().first ?? ""
+        XCTAssertTrue(hit.hasSuffix("a … cut, \("./a.txt:1:".count + 1_000 - 260) more characters"), hit)
+    }
+
     // The check took a new file behind a link for a file beside the link, and the write followed it: out of the folder, or into .git.
     func testALinkLeadsNoToolOutOfTheWorkspace() throws {
         let root = Files.join(tmp, "app"), outside = Files.join(tmp, "outside"), hooks = Files.join(root, ".git/hooks")
@@ -109,6 +148,33 @@ final class ToolsFrameworkTests: Base {
         // a link within the folder works, and the write scope is asked about the real place
         XCTAssertEqual(try reg.invoke("file_write", ["path": "docs/in/a/new.md", "content": "x"]), "OK: created docs/deep/a/new.md (1 lines)")
         XCTAssertEqual(asked.v, ["docs/deep/a/new.md"])
+    }
+
+    // Only the .git of the workspace itself was off limits. A hook in the one of a repository inside it runs on the next commit there.
+    func testGitInternalsAreOffLimitsAtAnyDepth() throws {
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: tmp)))
+        for path in ["vendor/lib/.git/hooks/post-checkout", "vendor/lib/.git", "vendor/.GIT/config"] {
+            XCTAssertThrowsError(try reg.invoke("file_write", ["path": J(path), "content": "x"]), path) { XCTAssertEqual("\($0)", "git internals are off limits", path) }
+        }
+        XCTAssertEqual(try reg.invoke("file_write", ["path": "vendor/.github/x.git", "content": "x"]), "OK: created vendor/.github/x.git (1 lines)")
+        XCTAssertEqual(Sh.run(["git", "init", "-q", Files.join(tmp, "vendor/lib")]).code, 0)
+        XCTAssertEqual(Sh.run(["git", "-C", Files.join(tmp, "vendor/lib"), "remote", "add", "origin", "https://me:hush@git.test/lib"]).code, 0)
+        XCTAssertEqual(try reg.invoke("file_search", ["pattern": "hush"]), "OK: no matches")
+        XCTAssertEqual(try reg.invoke("file_list", ["path": ""]), "OK: 1 files\nvendor/.github/x.git")
+    }
+
+    // git reads a glob from the folder that it runs in, so "../" led to the files of the repository around the workspace.
+    func testAGlobLeadsNoSearchOutOfTheWorkspace() throws {
+        let repo = Files.join(tmp, "repo"), app = Files.join(repo, "packages/app")
+        XCTAssertEqual(Sh.run(["git", "init", "-q", repo]).code, 0)
+        try Files.write(Files.join(repo, "secret.txt"), "hello from outside\n")
+        try Files.write(Files.join(app, "docs/a.txt"), "hello\n")
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: app)))
+        for (path, glob) in [("", "../../*.txt"), ("docs", "../../../*.txt"), ("docs", "../../*.txt"), ("", "docs/../../../*.txt"), ("", repo + "/*.txt")] {
+            let answer = try reg.invoke("file_search", ["pattern": "hello", "path": J(path), "glob": J(glob)])
+            XCTAssertFalse(answer.contains("outside:") || answer.contains("from outside"), "\(glob): \(answer)")
+        }
+        XCTAssertEqual(try reg.invoke("file_search", ["pattern": "hello", "glob": "docs/*.txt"]), "OK: 1 matches in 1 files\ndocs/a.txt:1:hello")
     }
 
     // The way of a link can lead through something missing, back up, and over many other links. What it leads to in the end counts.

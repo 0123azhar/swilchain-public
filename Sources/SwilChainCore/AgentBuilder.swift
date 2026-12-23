@@ -39,7 +39,7 @@ public struct AgentConfiguration: Sendable {
     public var retrieval: Retrieval?
     /// Per-thread conversation history.
     public var conversation: (any ConversationMemory)?
-    /// Records the agent's tool spans.
+    /// Records a span for each turn, model call and tool call.
     public var tracer: (any Tracer)?
 
     /// An empty configuration: no instructions or tools, every setting at the agent's default.

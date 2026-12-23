@@ -53,6 +53,18 @@ final class SQLiteRetrieverTests: Base {
         XCTAssertEqual(try rag.search(RetrievalQuery(text: "quokka", scopes: ["app"])).map(\.source), ["docs/b.md"])
     }
 
+    // A page that a filter turned away on its next ingest stayed in the index with its earlier text, and searches went on finding it.
+    func testADocumentThatIsExcludedLaterLeavesTheIndex() throws {
+        struct NoSecrets: DocumentFilter {
+            func excluded(source: String, text: String) -> String? { text.contains("internal") ? "internal" : nil }
+        }
+        let rag = try index(embedder: ConceptEmbedder(), filters: FilterChain([NoSecrets()]))
+        for scope in ["app", "other"] { _ = try rag.upsert(scope: scope, source: "docs/a.md", text: "save the quokka", kind: "doc") }
+        XCTAssertEqual(try rag.upsert(scope: "app", source: "docs/a.md", text: "internal: save the quokka", kind: "doc"), .excluded("internal"))
+        XCTAssertEqual(try rag.search(RetrievalQuery(text: "quokka", scopes: ["app", "other"])).map(\.scope), ["other"])
+        guard case .added = try rag.upsert(scope: "app", source: "docs/a.md", text: "save the quokka", kind: "doc") else { return XCTFail("still there") }
+    }
+
     func testEmbeddingRetrieverAndFusion() throws {
         let rag = try index(embedder: ConceptEmbedder())
         _ = try rag.upsert(scope: "app", source: "docs/save.md", text: "# Storage\n\nThe game writes a checkpoint.", kind: "doc")

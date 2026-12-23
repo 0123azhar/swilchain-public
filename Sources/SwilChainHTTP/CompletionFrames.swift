@@ -74,7 +74,7 @@ struct CompletionFrames {
     mutating func appendCall(_ index: JSON, id: JSON, name: JSON, arguments: JSON, _ sink: Sink) throws {
         guard let i = index.optInt, i >= 0 else { throw SwilError.transport("Missing tool call index") }
         var call = calls[i] ?? Call()
-        if let id = id.str { call.id = id }
+        if let id = id.str, !id.isEmpty { call.id = id }                         // some servers send "" with the later pieces
         guard !call.id.isEmpty else { throw SwilError.transport("Missing tool call ID") }
         call.name += name.s
         call.arguments += arguments.s
@@ -96,7 +96,7 @@ struct CompletionFrames {
 
     mutating func updateUsage(_ update: JSON, _ sink: Sink) throws {
         guard !update.obj.isEmpty else { return }
-        for (field, value) in update.obj { counts[field] = value }
+        for (field, value) in update.obj where !value.isNull { counts[field] = value }
         func tokens(_ path: String) throws -> Int {
             let value = counts.at(path)
             if value.isNull { return 0 }

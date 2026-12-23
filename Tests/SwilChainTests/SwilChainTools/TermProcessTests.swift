@@ -43,6 +43,19 @@ final class TermProcessTests: Base {
         }
     }
 
+    // The screen is 200 columns wide, and a secret was looked for in each of its rows alone: the rest of a long token came on the next ones.
+    func testASecretThatGoesOnInTheNextRowIsHidden() async {
+        let term = AgentTerm(root: tmp, sandbox: unsandboxed), token = String(repeating: "aB3", count: 200)
+        let shown = await term.run("printf 'before\\nAuthorization: Bearer %s;\\nafter\\n' \(token)")
+        XCTAssertEqual(shown, "OK: exit 0\nbefore\nAuthorization: <redacted>;\nafter")
+        let key = "-----BEGIN PRIVATE KEY-----\\n" + String(repeating: String(repeating: "MIIEvQIB", count: 8) + "\\n", count: 30) + "-----END PRIVATE KEY-----"
+        let end = await term.run("seq 1 9; printf '\(key)\\nlast\\n'", lines: 10)              // the key's first line is among those left out
+        XCTAssertEqual(end, "OK: exit 0\n1\n2\n3\n4\n5\n… 1 lines omitted …\n7\n8\n9\n<redacted>\nlast")
+        let long = String(repeating: "word ", count: 90)                                     // a long line without a secret keeps its rows
+        let rows = await term.run("echo '\(long)'")
+        XCTAssertEqual(rows, "OK: exit 0\n" + [200, 200, 50].map { String(repeating: "word ", count: $0 / 5).trimmed }.joined(separator: "\n"))
+    }
+
     func testScreenCountsRowsDroppedFromTheScrollback() {
         let screen = TermScreen(cols: 10, rows: 2)
         screen.maxScrollback = 3

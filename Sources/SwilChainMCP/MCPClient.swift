@@ -201,7 +201,8 @@ public actor MCPClient {
 
     /// The result of a JSON-RPC reply, or its error as `<label>: <message>`.
     private func result(_ reply: JSON) throws -> JSON {
-        if let e = reply["error"]["message"].str { throw SwilError.value("\(label): \(e)") }
+        let e = reply["error"]
+        if !e.isNull { throw SwilError.value("\(label): \(e["message"].str ?? e.description)") }
         return reply["result"]
     }
 

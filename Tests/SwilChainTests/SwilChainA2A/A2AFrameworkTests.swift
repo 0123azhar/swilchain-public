@@ -57,6 +57,40 @@ final class A2AFrameworkTests: Base {
         XCTAssertThrowsError(try anon.list())                                          // unauthenticated: 401
     }
 
+    // Beside a text, the server left out every other part, and the agent answered as if it had not been sent.
+    func testAMessageReachesTheAgentWithItsDataOrNotAtAll() async throws {
+        let echo = Echo(), server = A2AServer(card: card, agent: echo, waitCap: { 5 })
+        let client = A2AClient(url: "http://echo.test/a2a", headers: { ["Authorization": "Bearer t"] }, transport: transport(server))
+        let out = try await A2ARemoteAgent(name: "echo", client: client).respond(AgentInput(text: "Which is late?", thread: "t", data: ["ships": 2]))
+        XCTAssertEqual(out.text, "echo: Which is late?")
+        XCTAssertEqual(out.data?["history"][0]["parts"], [["text": "Which is late?"], ["data": ["ships": 2]]])
+        func send(_ parts: JSON) async throws -> JSON {
+            try await client.call("SendMessage", ["message": ["messageId": "m", "role": "ROLE_USER", "parts": parts]])
+        }
+        _ = try await send([["text": "a"], ["data": 1], ["data": [2]]])
+        let got = await echo.inputs()
+        XCTAssertEqual(got.map(\.data), [["ships": 2], [1, [2]]])
+        do {
+            _ = try await send([["text": "Read this"], ["raw": "bG9n", "filename": "log.txt"]])
+            XCTFail("answered without the file")
+        } catch { XCTAssertTrue("\(error)".contains("only text and data parts"), "\(error)") }
+        let asked = await echo.inputs()
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    // A time with fractions of a second, as many clients write it, or one that is none was dropped, and the list held every task.
+    func testTasksAreListedFromTheTimeAsked() async throws {
+        let server = A2AServer(card: card, agent: Echo(), waitCap: { 5 })
+        let client = A2AClient(url: "http://echo.test/a2a", headers: { ["Authorization": "Bearer t"] }, transport: transport(server))
+        _ = try await client.send("one")
+        for (time, count) in [("2020-01-01T00:00:00Z", 1), ("2020-01-01T00:00:00.123Z", 1), ("2999-01-01T00:00:00Z", 0), ("2999-01-01T00:00:00.123Z", 0),
+                              ("2999-01-01T00:00:00.123456+02:00", 0)] {
+            let listed = try await client.list(["statusTimestampAfter": J(time)])
+            XCTAssertEqual(listed["totalSize"].int, count, time)
+        }
+        do { _ = try await client.list(["statusTimestampAfter": "yesterday"]); XCTFail("listed") } catch { XCTAssertTrue("\(error)".contains("statusTimestampAfter"), "\(error)") }
+    }
+
     func testRemoteAgentAsTool() throws {
         let server = A2AServer(card: card, agent: Echo(), waitCap: { 5 })
         let c = try A2AClient.card(base: "http://echo.test", transport: transport(server))

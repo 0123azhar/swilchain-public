@@ -26,6 +26,16 @@ final class LoadersTests: Base {
         XCTAssertEqual(fetched.withLock { $0 }, ["https://docs.example.com/save", "https://developer.apple.com/tutorials/data/documentation/storekit.json"])
     }
 
+    // The part after "#" or "?" went into the address of the page's JSON, which then named no page.
+    func testAnApplePageIsFoundWithAnAnchorOrAQuery() throws {
+        let asked = Locked<[String]>([])
+        let loader = WebDocumentLoader(approvedDomains: { ["apple.com"] }) { url in asked.withValue { $0.append(url) }; return Data("{}".utf8) }
+        for tail in ["#Overview", "?language=objc", "/?language=objc#Overview", "/#Overview", ""] {
+            _ = try loader.load("https://developer.apple.com/documentation/swiftui/view" + tail)
+        }
+        XCTAssertEqual(Set(asked.v), ["https://developer.apple.com/tutorials/data/documentation/swiftui/view.json"])
+    }
+
     // Only the address passed in was checked against the approved domains. A redirect brought in a page from anywhere under the approved
     // address, `file://approved.domain/…` read a file on this Mac, and an error page was indexed as the document.
     func testOnlyAPageFromAnApprovedDomainIsLoaded() throws {
@@ -52,12 +62,22 @@ final class LoadersTests: Base {
     }
 
     func testABrokenPageTakesNoLongerThanAnyOther() throws {
-        let page = Data(("<p>" + String(repeating: "Hello ", count: 50) + "</p>" + String(repeating: "<", count: 60_000)).utf8), t0 = now()
-        guard case .document(_, let text) = try WebDocumentLoader(approvedDomains: { ["example.com"] }, fetch: { _ in page }).load("https://example.com/") else {
-            return XCTFail("not loaded")
+        for broken in ["<", "<!--", "<script>", "<script>a<b</script"] {
+            let page = Data(("<p>" + String(repeating: "Hello ", count: 50) + "</p>" + String(repeating: broken, count: 60_000)).utf8), t0 = now()
+            guard case .document(_, let text) = try WebDocumentLoader(approvedDomains: { ["example.com"] }, fetch: { _ in page }).load("https://example.com/") else {
+                return XCTFail("not loaded")
+            }
+            XCTAssertLessThan(now() - t0, 3, broken)
+            XCTAssertTrue(text.hasPrefix("Hello Hello"), broken)
         }
-        XCTAssertLessThan(now() - t0, 3)
-        XCTAssertTrue(text.hasPrefix("Hello Hello"))
+    }
+
+    // "<" in a script opened a tag that ended after the script's own end, so everything that followed counted as script.
+    func testWhatFollowsAScriptIsRead() {
+        for script in ["<script>for (i = 0; i < n; i++) { s = \"</p>\" }</script>", "<script>if (a < b) { x() }</script>", "<SCRIPT>s = '<script>'; a<b</Script >", "<style>a::before { content: '<' }</style>",
+                       "<!-- <p>old</p> -->", "<!-- a > b <script> -->", "<!--><!-- > - -->", "<nav><script>a < b</script>menu</nav>"] {
+            XCTAssertEqual(TextExtract.html("<title>Guide</title><p>One</p>\(script)<p>Two</p>").text.trimmed, "One\n\nTwo", script)
+        }
     }
 
     // A heading starts a new passage once the current one passes 200 characters and labels the passages after it; a short
