@@ -102,6 +102,7 @@ public enum AgentFiles: Sendable {
             files = (FileManager.default.enumerator(atPath: base)?.compactMap { $0 as? String } ?? [])
                 .filter { !Files.isDir(Files.join(base, $0)) }.map { rel == "." ? $0 : Files.join(rel, $0) }
         }
+        files = files.filter { !Workspace.isGit($0) }
         if !glob.isEmpty { files = files.filter(fits(glob, under: rel)) }
         files.sort()
         if files.isEmpty { return "OK: no files" + (glob.isEmpty ? "" : " match \(glob)") + " under \(rel)" }
@@ -132,12 +133,12 @@ public enum AgentFiles: Sendable {
             let under = rel == "." ? "" : rel.map { "\\*?[".contains($0) ? "\\\($0)" : "\($0)" }.joined() + "/"     // a folder can be named "[id]"
             let paths = glob.isEmpty ? [rel] : folders ? [":(glob)" + under + glob, ":(glob)" + glob] : [":(glob)" + under + "**/" + glob]
             r = Sh.run(["git", "-C", root, "grep", "--untracked"] + options + ["-e", pattern, "--"] + paths, timeout: 60)
-            mine = { !folders || rel == "." || $0.hasPrefix(rel + "/") }
+            mine = { rel == "." ? !$0.hasPrefix("../") : $0 == rel || $0.hasPrefix(rel + "/") }     // a glob can lead anywhere in the repository
         } else {
             // grep knows a file's name only; a glob with folders is checked against the paths that it finds
-            let name = glob.components(separatedBy: "/").last ?? "", fits = fits(glob, under: rel)
-            r = Sh.run(["/usr/bin/grep", "-r"] + options + (glob.isEmpty ? [] : ["--include", name]) + ["-e", pattern, "--", rel], cwd: root, timeout: 60)
-            mine = { !folders || fits($0.hasPrefix("./") ? String($0.dropFirst(2)) : $0) }
+            let name = glob.components(separatedBy: "/").last ?? "", fit = fits(glob, under: rel)
+            r = Sh.run(["/usr/bin/grep", "-r", "--exclude-dir", ".git"] + options + (glob.isEmpty ? [] : ["--include", name]) + ["-e", pattern, "--", rel], cwd: root, timeout: 60)
+            mine = { !folders || fit($0.hasPrefix("./") ? String($0.dropFirst(2)) : $0) }
         }
         let noGit = r.err.hasPrefix("xc")                        // xcrun or xcode-select: without developer tools `git` ends with 1, too
         if !r.ok, r.code != 1 || noGit { return "FAIL: \(r.err.trimmed.cut(300))" }
@@ -212,11 +213,14 @@ public struct Workspace: Sendable {
         let full = Files.resolve(Files.join(root, rel))
         guard full == root || full.hasPrefix(root + "/") else { throw SwilError.value("path escapes the repository") }
         let r = full == root ? "." : String(full.dropFirst(root.count + 1))
-        if r.lowercased() == ".git" || r.lowercased().hasPrefix(".git/") { throw SwilError.value("git internals are off limits") }   // the disk ignores case
+        if Self.isGit(r) { throw SwilError.value("git internals are off limits") }
         if w, r == "." { throw SwilError.value("the repository root cannot be modified as a whole") }
         if w { try checkWrite(r) }
         return (full, r)
     }
+
+    /// Whether a path lies in the `.git` of this folder or of a repository in it. The disk ignores case.
+    static func isGit(_ rel: String) -> Bool { rel.lowercased().components(separatedBy: "/").contains(".git") }
 }
 
 /// Path globs: `*` within a folder, `**/` any folders (also none), `**` anything.

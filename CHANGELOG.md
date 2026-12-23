@@ -11,6 +11,10 @@ Safety
 - `Redactor.standard`, and with it `RedactingGuardrail`, the terminal, the web tools and the traces, hides a private key to its
   end and a bearer token with "+", "/", "~" or "=" in it as a whole. It hid the first line of a key and left the key itself. It
   also knows GitHub's fine-grained tokens and Google's API keys.
+- `file_search` stays in the workspace whatever its glob says. When the workspace is a folder inside a repository, the glob
+  `../../*.txt` read the files around it.
+- The file tools leave every `.git` alone, also the one of a repository inside the workspace. Its hooks could be written, and in a
+  folder without git a search read its `config`, which can hold a token.
 
 Tools and retrieval
 

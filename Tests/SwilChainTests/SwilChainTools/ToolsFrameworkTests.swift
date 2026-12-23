@@ -150,6 +150,33 @@ final class ToolsFrameworkTests: Base {
         XCTAssertEqual(asked.v, ["docs/deep/a/new.md"])
     }
 
+    // Only the .git of the workspace itself was off limits. A hook in the one of a repository inside it runs on the next commit there.
+    func testGitInternalsAreOffLimitsAtAnyDepth() throws {
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: tmp)))
+        for path in ["vendor/lib/.git/hooks/post-checkout", "vendor/lib/.git", "vendor/.GIT/config"] {
+            XCTAssertThrowsError(try reg.invoke("file_write", ["path": J(path), "content": "x"]), path) { XCTAssertEqual("\($0)", "git internals are off limits", path) }
+        }
+        XCTAssertEqual(try reg.invoke("file_write", ["path": "vendor/.github/x.git", "content": "x"]), "OK: created vendor/.github/x.git (1 lines)")
+        XCTAssertEqual(Sh.run(["git", "init", "-q", Files.join(tmp, "vendor/lib")]).code, 0)
+        XCTAssertEqual(Sh.run(["git", "-C", Files.join(tmp, "vendor/lib"), "remote", "add", "origin", "https://me:hush@git.test/lib"]).code, 0)
+        XCTAssertEqual(try reg.invoke("file_search", ["pattern": "hush"]), "OK: no matches")
+        XCTAssertEqual(try reg.invoke("file_list", ["path": ""]), "OK: 1 files\nvendor/.github/x.git")
+    }
+
+    // git reads a glob from the folder that it runs in, so "../" led to the files of the repository around the workspace.
+    func testAGlobLeadsNoSearchOutOfTheWorkspace() throws {
+        let repo = Files.join(tmp, "repo"), app = Files.join(repo, "packages/app")
+        XCTAssertEqual(Sh.run(["git", "init", "-q", repo]).code, 0)
+        try Files.write(Files.join(repo, "secret.txt"), "hello from outside\n")
+        try Files.write(Files.join(app, "docs/a.txt"), "hello\n")
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: app)))
+        for (path, glob) in [("", "../../*.txt"), ("docs", "../../../*.txt"), ("docs", "../../*.txt"), ("", "docs/../../../*.txt"), ("", repo + "/*.txt")] {
+            let answer = try reg.invoke("file_search", ["pattern": "hello", "path": J(path), "glob": J(glob)])
+            XCTAssertFalse(answer.contains("outside:") || answer.contains("from outside"), "\(glob): \(answer)")
+        }
+        XCTAssertEqual(try reg.invoke("file_search", ["pattern": "hello", "glob": "docs/*.txt"]), "OK: 1 matches in 1 files\ndocs/a.txt:1:hello")
+    }
+
     // The way of a link can lead through something missing, back up, and over many other links. What it leads to in the end counts.
     func testALinkIsFollowedToItsEnd() throws {
         let root = Files.join(tmp, "app"), outside = Files.join(tmp, "outside"), git = Files.join(root, ".git")
