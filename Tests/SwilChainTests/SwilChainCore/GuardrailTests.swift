@@ -44,6 +44,31 @@ final class GuardrailTests: XCTestCase {
         XCTAssertEqual(RedactingGuardrail(stages: [.toolCall, .input]).stages, [.input])      // tool calls are never rewritten
     }
 
+    // Only the first line of a private key was hidden, and a token up to its first "+", "/" or "=". The secret itself came after it.
+    func testAPrivateKeyOrATokenIsHiddenToItsEnd() {
+        let body = (0..<20).map { _ in String(repeating: "MIIEvQIBADANBgkq+/hkiG9w0BAQEFAASC", count: 2).cut(64) }, end = "-----END RSA PRIVATE KEY-----"
+        let key = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n" + body.joined(separator: "\n") + "\nMIIE==\n"
+        func hidden(_ s: String) -> String { Redactor.standard.redact(s) }
+        XCTAssertEqual(hidden("a\n\(key)\(end)\nb"), "a\n<redacted>\nb")
+        XCTAssertEqual(hidden("\(key)\(end)\nb\n\(key)\(end)"), "<redacted>\nb\n<redacted>")          // two keys, and what is between them
+        XCTAssertEqual(hidden(key), "<redacted>")                                                     // cut off before its end
+        XCTAssertEqual(hidden((["key": J(key + end), "n": 1] as JSON).dump()), #"{"key":"<redacted>","n":1}"#)
+        let lines = (key + end).components(separatedBy: "\n").enumerated().map { "\($0.offset + 1)\t\($0.element)" }.joined(separator: "\n")
+        XCTAssertEqual(hidden(lines), "1\t<redacted>")                                                // as file_read shows it
+        XCTAssertEqual(hidden(#"look for "-----BEGIN PRIVATE KEY-----" in every file"#), #"look for "<redacted>" in every file"#)
+        for token in ["abc+def/ghi~jkl.mno_pqr-stu==", "AAAAAAAAAAAAAAAAAAAAAAAA/BBBBBBBBBBBBBBBB+CCCCCCCC="] {
+            XCTAssertEqual(hidden("Authorization: Bearer \(token)\nHost: x"), "Authorization: <redacted>\nHost: x")
+        }
+    }
+
+    // GitHub's fine-grained tokens and Google's API keys went through, while GitHub's older tokens did not.
+    func testTheKeysOfCommonProvidersAreHidden() {
+        let a = String(repeating: "aB3", count: 12)
+        for key in ["sk-ant-api03-\(a)", "sk-proj-\(a)", "ghp_\(a)", "github_pat_11\(a)_\(a)", "AIza\(a.cut(35))", "xoxb-12345-\(a)", "AKIAABCDEFGHIJKLMNOP"] {
+            XCTAssertEqual(Redactor.standard.redact("key=\(key);"), "key=<redacted>;", key)
+        }
+    }
+
     func testGuardrailsCanBeListedInABuilder() async throws {
         let g = FunctionGuardrail("g") { _, _ in .allow }
         let c = try await AgentConfiguration.build {

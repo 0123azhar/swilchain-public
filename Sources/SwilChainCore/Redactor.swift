@@ -15,11 +15,13 @@ public struct Redactor: Sendable {
         self.values = values
     }
 
-    /// Default patterns for common secret keys, bearer tokens and private keys.
+    /// Default patterns for common secret keys, bearer tokens and private keys. A private key is masked up to its last line or, when
+    /// the text ends or breaks off before that, as far as it looks like a key.
     public static let standard = Redactor(
         keys: Rx("(token|secret|password|passwd|api[_-]?key|authorization|private[_-]?key|code$)", ci: true),
-        values: Rx("(-----BEGIN [A-Z ]*PRIVATE KEY-----|\\bsk-[A-Za-z0-9_-]{16,}|\\bgh[pousr]_[A-Za-z0-9]{20,}|\\bAKIA[0-9A-Z]{16}\\b"
-            + "|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\b\\d{8,10}:[A-Za-z0-9_-]{30,}\\b|Bearer\\s+[A-Za-z0-9._-]{16,})"))
+        values: Rx("(-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN)[\\s\\S])*?-----END [A-Z ]*PRIVATE KEY-----|[\\w+/=:,\\s\\\\-]*)"
+            + "|\\bsk-[A-Za-z0-9_-]{16,}|\\bgh[pousr]_[A-Za-z0-9]{20,}|\\bgithub_pat_\\w{20,}|\\bAIza[\\w-]{35}|\\bAKIA[0-9A-Z]{16}\\b"
+            + "|\\bxox[baprs]-[A-Za-z0-9-]{10,}|\\b\\d{8,10}:[A-Za-z0-9_-]{30,}\\b|Bearer\\s+[A-Za-z0-9._~+/-]{16,}=*)"))
 
     /// Recursively masks matching values in a JSON tree.
     public func redact(_ v: JSON, key: String = "") -> JSON {

@@ -1,5 +1,17 @@
 # SwilChain changelog
 
+## Unreleased
+
+More promises of the documentation that the code did not keep. Each fix has a test that fails on 0.4.2.
+
+### Fixed
+
+Safety
+
+- `Redactor.standard`, and with it `RedactingGuardrail`, the terminal, the web tools and the traces, hides a private key to its
+  end and a bearer token with "+", "/", "~" or "=" in it as a whole. It hid the first line of a key and left the key itself. It
+  also knows GitHub's fine-grained tokens and Google's API keys.
+
 ## 0.4.2
 
 This release keeps promises that the documentation already made. Each fix has a test that fails on 0.4.1.
