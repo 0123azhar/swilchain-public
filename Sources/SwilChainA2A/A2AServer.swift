@@ -425,7 +425,12 @@ public final class A2AServer: Sendable {
 
     func list(_ id: JSON, _ p: JSON, client: String) async -> Reply {
         let want = p["status"].s.replacingOccurrences(of: "TASK_STATE_", with: "").lowercased().replacingOccurrences(of: "_", with: "-")
-        let after = p["statusTimestampAfter"].str.flatMap { ISO8601DateFormatter().date(from: $0)?.timeIntervalSince1970 } ?? 0
+        let time = p["statusTimestampAfter"], styles = [false, true].map { Date.ISO8601FormatStyle(includingFractionalSeconds: $0) }
+        var after = 0.0
+        if !time.isNull, time != "" {
+            guard let date = styles.lazy.compactMap({ try? $0.parse(time.s) }).first else { return fail(id, -32602, "statusTimestampAfter is not an ISO 8601 time") }
+            after = date.timeIntervalSince1970
+        }
         let all = await store.load()["tasks"].obj.values.filter {
             $0["client"].s == client && (p["contextId"].s.isEmpty || $0["context"].s == p["contextId"].s)
                 && (want.isEmpty || want == "unspecified" || $0["state"].s == want) && $0["at"].dbl > after

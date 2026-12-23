@@ -17,6 +17,8 @@ Agents
 - The `data` of an `AgentInput` reaches every agent. `BackendAgent` and `A2AServer` left it out and answered as if it had not been
   given. An A2A message with a file is refused, because no agent would see the file.
 - `A2ARemoteAgent` keeps the conversation of each thread. It forgot all of them when the 101st began.
+- `A2AServer` lists tasks from the time asked also when it is given with fractions of a second, and refuses one that is no time. It
+  ignored both and listed every task.
 
 Safety
 
