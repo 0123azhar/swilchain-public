@@ -61,7 +61,7 @@ public enum AgentFiles: Sendable {
     }
 
     /// Whether git can tell which files under `root` to leave out: the folder is a repository, or it lies in one that would not ignore a
-    /// new file in it. When that one does not hold the folder yet, git says nothing about the files of another repository inside it.
+    /// new file in it, and holds no other repository, whose files git would not name.
     @_spi(Internal) public static func isRepo(_ root: String) -> Bool {
         var dir = root
         while !Files.exists(Files.join(dir, ".git")) {
@@ -72,9 +72,9 @@ public enum AgentFiles: Sendable {
         func git(_ args: String...) -> ShResult { Sh.run(["git", "-C", root] + args, timeout: 10) }
         if dir == root { return true }
         guard git("check-ignore", "-q", "--no-index", "a new file").code == 1 else { return false }
-        if git("rev-parse", "-q", "--verify", "HEAD:./").ok { return true }
-        let new = git("ls-files", "-o", "--exclude-standard", "-z")
-        return new.ok && !new.out.components(separatedBy: "\0").contains { $0.hasSuffix("/") }        // "name/" is a repository
+        let new = git("ls-files", "-o", "--exclude-standard", "-z"), known = git("ls-files", "-s", "-z")
+        return new.ok && known.ok && !new.out.components(separatedBy: "\0").contains { $0.hasSuffix("/") }        // "name/" is a repository
+            && !known.out.components(separatedBy: "\0").contains { $0.hasPrefix("160000 ") }                      // and so is this, a submodule
     }
 
     /// Files under `rel` (git-ignored ones left out), optionally filtered by a glob (`*.swift`, `App/**/*View.swift`).

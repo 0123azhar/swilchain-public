@@ -72,8 +72,12 @@ final class ToolsFrameworkTests: Base {
         try Files.write(Files.join(inner, "main.swift"), "hello\n")
         git(inner, "init", "-q"); git(inner, "commit", "-q", "--allow-empty", "-m", "x")
         let above = ToolRegistry(AgentFiles.tools(Workspace(root: work)))
-        XCTAssertEqual(try above.invoke("file_list", ["path": "", "glob": "*.swift"]), "OK: 1 files\napp/main.swift")
-        XCTAssertTrue(try above.invoke("file_search", ["pattern": "hello", "glob": "*.swift"]).hasSuffix("app/main.swift:1:hello"))
+        for tracked in ["", "work/notes.md", "work/app"] {                                  // nothing of it, a file beside that one, and that one as a submodule
+            if tracked == "work/notes.md" { try Files.write(Files.join(repo, tracked), "") }
+            if !tracked.isEmpty { git(repo, "add", tracked); git(repo, "commit", "-q", "-m", "x") }
+            XCTAssertEqual(try above.invoke("file_list", ["path": "", "glob": "*.swift"]), "OK: 1 files\napp/main.swift", tracked)
+            XCTAssertTrue(try above.invoke("file_search", ["pattern": "hello", "glob": "*.swift"]).hasSuffix("app/main.swift:1:hello"), tracked)
+        }
     }
 
     // Without an answer from git, "no files" and "no matches" would say what nobody knows.
@@ -128,6 +132,32 @@ final class ToolsFrameworkTests: Base {
         XCTAssertThrowsError(try reg.invoke("file_read", ["path": "round"]))                 // links in a circle lead nowhere
         XCTAssertEqual([Files.ls(outside), Files.ls(git)], [["secret.txt"], []])
         XCTAssertEqual(try reg.invoke("file_write", ["path": "a/new.md", "content": "x"]), "OK: created p/new.md (1 lines)")
+    }
+
+    // A link can hide where it leads, and the system goes through it all the same. An agent that also has a terminal can make one.
+    func testALinkThatCannotBeReadLeadsNoToolOutOfTheWorkspace() throws {
+        let root = Files.join(tmp, "app"), outside = Files.join(tmp, "outside")
+        for d in ["in", "held", "a/b"] { try Files.mkdir(Files.join(root, d)) }
+        try Files.write(Files.join(outside, "secret.txt"), "the secret")
+        try Files.write(Files.join(root, "in/own.txt"), "mine")
+        for (link, target) in [("mode", "../outside"), ("file", "../outside/secret.txt"), ("acl", "../outside"), ("new", "../outside/new.txt"), ("twice", "mode"),
+                               ("held/link", "../../outside"), ("a/b/held", "../../held"), ("own", "in")] {
+            try FileManager.default.createSymbolicLink(atPath: Files.join(root, link), withDestinationPath: target)
+        }
+        func chmod(_ args: String...) { XCTAssertEqual(Sh.run(["/bin/chmod"] + args, cwd: root).code, 0, "\(args)") }
+        chmod("-h", "000", "mode", "file", "new", "a/b/held", "own")
+        chmod("-h", "+a", "everyone deny readattr,readsecurity,read", "acl")
+        chmod("+a", "everyone deny readattr,readsecurity", "held")
+        defer { chmod("-N", "held") }
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: root)))
+        for path in ["mode/secret.txt", "file", "acl/secret.txt", "twice/secret.txt", "held/link/secret.txt", "a/b/held/link/secret.txt"] {
+            XCTAssertThrowsError(try reg.invoke("file_read", ["path": J(path)]), path) { XCTAssertEqual("\($0)", "path escapes the repository", path) }
+        }
+        for path in ["mode/x", "file", "acl/x", "new", "new/x", "twice/x", "held/link/x", "a/b/held/link/x"] {
+            XCTAssertThrowsError(try reg.invoke("file_write", ["path": J(path), "content": "x"]), path) { XCTAssertEqual("\($0)", "path escapes the repository", path) }
+        }
+        XCTAssertEqual([Files.ls(outside), [Files.read(Files.join(outside, "secret.txt")) ?? ""]], [["secret.txt"], ["the secret"]])
+        XCTAssertEqual(try reg.invoke("file_read", ["path": "own/own.txt"]), "OK: in/own.txt lines 1-1 of 1\n1\tmine")
     }
 
     // A path of a few thousand folders ended the app: each took a part of the stack of the thread that the tool ran on.

@@ -184,13 +184,22 @@ public struct Rx: Sendable {
     @_spi(Internal) public static func size(_ path: String) -> Int { ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.intValue ?? 0 }
 
     /// Symlink-resolved absolute path, in the same form whether or not its last parts exist yet. Foundation alone resolves no link
-    /// at all on the way to something missing, so a new file behind a link would seem to lie beside that link.
+    /// at all on the way to something missing, so a new file behind a link would seem to lie beside that link. When nobody can tell
+    /// where a link leads, the result is a path in "/dev/null", which nothing can open and no folder holds.
     @_spi(Internal) public static func resolve(_ path: String) -> String {
         // By bytes, as the system reads a path: a combining mark after "/" makes one Character with it.
         func names(_ path: String) -> [String] { path.utf8.split(separator: UInt8(ascii: "/")).reversed().map { String(Substring($0)) } }
+        /// Whether a path ends in a link, also in one that this process may not read.
+        func isLink(_ place: String) -> Bool {
+            let fd = open(place, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+            if fd < 0 { return errno == ELOOP }
+            close(fd)
+            return false
+        }
         let given = URL(fileURLWithPath: path).standardizedFileURL.path
         var ahead = names(given), links = 0
         var folder: [String] = [], there = 0                   // the way so far without links, and how many of its parts exist
+        var bytes = [CChar](repeating: 0, count: Int(PATH_MAX))
         while let name = ahead.popLast() {
             if name == "." { continue }
             if name == ".." {
@@ -201,12 +210,19 @@ public struct Rx: Sendable {
             folder.append(name)
             guard there == folder.count - 1 else { continue }  // below something missing there are no links
             let place = "/" + folder.joined(separator: "/")
-            var info = stat()
-            guard lstat(place, &info) == 0 else { continue }
-            guard info.st_mode & S_IFMT == S_IFLNK else { there += 1; continue }
-            var bytes = [CChar](repeating: 0, count: Int(PATH_MAX))
-            let count = readlink(place, &bytes, bytes.count)
-            guard count > 0 else { continue }
+            errno = 0
+            let count = readlink(place, &bytes, bytes.count), why = errno
+            if count <= 0 {
+                if why == EINVAL { there += 1 }                // it is there, and no link
+                if [EINVAL, ENOENT, ENOTDIR, ENAMETOOLONG].contains(why) { continue }
+                guard isLink(place) else { continue }          // nor can this process get to anything below it
+                // A link can hide its target from this process, and the system goes through it all the same.
+                let real = URL(fileURLWithPath: place).resolvingSymlinksInPath().path
+                if real == place { return "/dev/null" + given }
+                folder = names(real).reversed()
+                there = folder.count
+                continue
+            }
             links += 1
             if links > 1000 { return given }                   // a loop: the system follows 32 links, so nothing can open this path
             let target = String(decoding: bytes[..<count].map { UInt8(bitPattern: $0) }, as: UTF8.self)
@@ -285,7 +301,7 @@ public struct Rx: Sendable {
     /// Makes `p` run the program at `exe` with these arguments byte by byte, in this environment (nil: the one of this process).
     /// `Process` decomposes arguments: "ö" arrives as "o" and a combining mark, a Korean syllable as its letters, so a search for them
     /// finds nothing and a prompt is not what was written. Arguments that this would change go to a shell as escapes, and the shell
-    /// then becomes the program.
+    /// then becomes the program. That holds up to about 200 KB of such letters; a longer text arrives decomposed.
     @_spi(Internal) public static func command(_ p: Process, _ exe: String, _ args: [String], env: [String: String]? = nil) {
         let url = URL(fileURLWithPath: exe)
         p.executableURL = url
@@ -433,10 +449,11 @@ public struct Rx: Sendable {
     /// Signal a process and everything that it started, and return them. They are found first, because a child of an ended process has
     /// another parent, and signalled parents first: a shell whose child ends before it does goes on with its next command. One that
     /// ignores SIGTERM, as an interactive shell does, would do that too and is killed instead. What has lost its parent already, such
-    /// as a program that a shell left in the background, is still in the group that `Process` made.
+    /// as a program that a shell left in the background, is still in the group that `Process` made. When the process itself has
+    /// `ended`, only those are signalled.
     @discardableResult
-    static func killTree(_ pid: Int32, _ signal: Int32 = SIGKILL) -> [Int32] {
-        var all = [pid], next = 0
+    static func killTree(_ pid: Int32, _ signal: Int32 = SIGKILL, ended: Bool = false) -> [Int32] {
+        var all = ended ? [] : [pid], next = 0
         func follow() {
             while next < all.count {
                 all += pids(PROC_PPID_ONLY, all[next]).filter { !all.contains($0) }
@@ -444,7 +461,8 @@ public struct Rx: Sendable {
             }
         }
         follow()
-        if getpgid(pid) == pid { for other in pids(PROC_PGRP_ONLY, pid).sorted() where !all.contains(other) { all.append(other); follow() } }
+        let group = !ended && getpgid(pid) == pid ? pids(PROC_PGRP_ONLY, pid) : orphans(of: pid)
+        for other in group.sorted() where !all.contains(other) { all.append(other); follow() }
         for p in all { kill(p, signal == SIGTERM && ignores(p, signal) ? SIGKILL : signal) }
         return all
     }
@@ -453,6 +471,10 @@ public struct Rx: Sendable {
         var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride, name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         return sysctl(&name, 4, &info, &size, nil, 0) == 0 && size > 0 && info.kp_proc.p_sigignore & (1 << UInt32(signal - 1)) != 0
     }
+
+    /// What a process has left in its group when it ended. No new process gets the id of a group that still has members, so when one
+    /// has this id, the group is another one.
+    static func orphans(of pid: Int32) -> [Int32] { getpgid(pid) < 0 ? pids(PROC_PGRP_ONLY, pid) : [] }
 
     /// The running processes with this parent (`PROC_PPID_ONLY`) or in this group (`PROC_PGRP_ONLY`).
     static func pids(_ kind: Int32, _ id: Int32) -> [Int32] {
@@ -558,11 +580,10 @@ public struct Rx: Sendable {
 
     @_spi(Internal) public var isRunning: Bool { p.isRunning }
 
-    /// SIGTERM to the process and everything that it started (`Sh.killTree`).
+    /// SIGTERM to the process and everything that it started (`Sh.killTree`), also when the process itself has ended.
     @_spi(Internal) public func terminate() {
-        guard p.isRunning else { return }
-        let all = Sh.killTree(pid, SIGTERM)
-        cond.withLock { asked = all }
+        let all = Sh.killTree(pid, SIGTERM, ended: !p.isRunning)
+        cond.withLock { asked += all }
     }
 
     /// Wait for exit; kill the process and what it started after `timeout`. Returns the exit code (-9 when killed). What `terminate`
@@ -577,7 +598,7 @@ public struct Rx: Sendable {
         }
         let ending = cond.withLock { defer { asked = [] }; return asked }, grace = Date().addingTimeInterval(1)
         // A program that started while the others were asked to end is in the group.
-        func left() -> [Int32] { ending.isEmpty ? [] : (ending + Sh.pids(PROC_PGRP_ONLY, pid)).filter { $0 != pid && kill($0, 0) == 0 } }
+        func left() -> [Int32] { ending.isEmpty ? [] : (ending + Sh.orphans(of: pid)).filter { $0 != pid && kill($0, 0) == 0 } }
         while !left().isEmpty, Date() < grace { usleep(20_000) }
         for other in left() { Sh.killTree(other) }
         return late ? -9 : p.terminationReason == .uncaughtSignal ? -p.terminationStatus : p.terminationStatus

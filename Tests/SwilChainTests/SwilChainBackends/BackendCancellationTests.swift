@@ -87,13 +87,14 @@ final class BackendCancellationTests: Base {
     }
 
     // A tool can have left a program in the background, may not listen to the signal or, as an interactive shell, goes on with its next
-    // command, and a CLI may work on after its answer.
+    // command. A CLI may work on after its answer, or end before what it started.
     func testCancellingATurnEndsWhateverItsCLIHasAtWork() async throws {
         async let background: Void = endsWithItsTurn("background", #"sh -c '(sleep 6; touch "$1") > /dev/null 2>&1 & echo $! > "$0"' "$1" "$2""#)
         async let deaf: Void = endsWithItsTurn("deaf", #"sh -c 'trap "" TERM; echo $$ > "$0"; sleep 6; touch "$1"' "$1" "$2" > /dev/null 2>&1 &"#)
         async let interactive: Void = endsWithItsTurn("interactive", #"/bin/zsh -f -i -c 'echo $$ > "$0"; sleep 6; touch "$1"' "$1" "$2" > /dev/null 2>&1 &"#)
         async let answered: Void = endsWithItsTurn("answered", #"echo '{"type":"result","is_error":false,"result":"done"}'; exec > /dev/null 2>&1; echo $$ > "$1"; sleep 6; touch "$2""#)
-        _ = try await (background, deaf, interactive, answered)
+        async let ended: Void = endsWithItsTurn("ended", #"(while kill -0 $$ 2> /dev/null; do sleep 0.05; done; sh -c 'echo $PPID' > "$1"; sleep 6; touch "$2") & exit"#)
+        _ = try await (background, deaf, interactive, answered, ended)
     }
 
     // A program that ends its turn although it was cancelled does not complete it, and a CLI is not started for a cancelled one.
