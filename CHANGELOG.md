@@ -24,6 +24,8 @@ Safety
   `../../*.txt` read the files around it.
 - The file tools leave every `.git` alone, also the one of a repository inside the workspace. Its hooks could be written, and in a
   folder without git a search read its `config`, which can hold a token.
+- The terminal hides a secret also when it goes on in the next row of the screen, which is 200 columns wide, and when its first
+  line is among those that a reply leaves out. The rest of a long token, or the end of a private key, was shown.
 
 Tools and retrieval
 

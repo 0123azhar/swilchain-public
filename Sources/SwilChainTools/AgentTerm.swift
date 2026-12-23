@@ -11,11 +11,14 @@ public actor AgentTerm {
     }
 
     private actor View {
-        let screen = TermScreen(cols: 200, rows: 50)
+        let screen = TermScreen(cols: 200, rows: 50), redactor: Redactor
         private var mark = 0, code: Int32?
         private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-        init() { screen.maxScrollback = 20_000 }
+        init(_ redactor: Redactor) {
+            self.redactor = redactor
+            screen.maxScrollback = 20_000
+        }
 
         func feed(_ bytes: [UInt8]) { screen.feed(bytes) }
 
@@ -40,15 +43,27 @@ public actor AgentTerm {
             } onCancel: { Task { await self.wake(id) } }
         }
 
+        /// The output since the last call without its secrets, in at most `limit` lines. A secret can go on in the next row, or begin in a
+        /// line that is left out, so each line is searched as a whole and all of them before any is dropped.
         func take(_ limit: Int) -> (String, Int32?) {
             let sc = screen, base = sc.dropped               // `mark` counts all output; rows dropped from the scrollback shift the screen's
-            var rows = (min(max(0, mark - base), sc.totalRows)..<sc.totalRows).map { sc.text(row: $0).cut(300) }
+            var rows: [String] = [], line: [String] = []
+            for i in min(max(0, mark - base), sc.totalRows)..<sc.totalRows {
+                line.append(sc.text(row: i))
+                if i + 1 < sc.totalRows, let last = sc.row(i).last, last.ch != " " || last.flags & TermCell.wideTail != 0 { continue }   // full: it goes on
+                let whole = line.joined(), clean = line.count > 1 ? redactor.redact(whole) : whole
+                rows += clean == whole ? line : Self.piece.all(clean).map { $0[0] }
+                line = []
+            }
             while rows.last == "" { rows.removeLast() }
+            rows = redactor.redact(rows.joined(separator: "\n")).components(separatedBy: "\n")
             mark = max(mark, base + sc.scrollback.count + (code == nil ? sc.y : sc.rows))
             let n = max(5, min(limit, 200)), head = min(5, n - 5)   // the first lines for context, but never fewer than 5 of the last
             if rows.count > n { rows = rows.prefix(head) + ["… \(rows.count - n) lines omitted …"] + rows.suffix(n - head) }
             return (rows.joined(separator: "\n"), code)
         }
+
+        private static let piece = Rx(".{1,200}")
     }
 
     @_spi(Internal) public static let maxSessions = 4
@@ -83,8 +98,7 @@ public actor AgentTerm {
 
     private func report(_ s: Session, waited: Double, lines: Int) async -> String {
         await s.view.wait(max(0, min(waited, 600)))
-        let (text, status) = await s.view.take(lines)
-        let out = redactor.redact(text)
+        let (out, status) = await s.view.take(lines)
         guard let code = status else {
             return "OK: still running as session \(s.id) after \(Int(now() - s.started))s. term_read waits for more output, term_write types into it, term_stop ends it."
                 + (out.isEmpty ? "" : "\n" + out)
@@ -104,7 +118,7 @@ public actor AgentTerm {
         if sessions.count >= Self.maxSessions { return "FAIL: \(Self.maxSessions) sessions are already running; term_stop one first" }
         let id = nextId
         nextId += 1
-        let view = View()
+        let view = View(redactor)
         guard let pty = Pty(sandbox.shell(cmd, root: root), cwd: root, env: Self.environment(), cols: 200, rows: 50, queue: delivery,
                             onData: { data in try! Blocking.wait { await view.feed(data) } },
                             onExit: { code in Task { await view.finish(code) } }) else {
@@ -155,7 +169,7 @@ public actor AgentTerm {
         guard let s = sessions[id] else { return missing(id) }
         s.pty.close()
         await s.view.wait(3)
-        let out = redactor.redact(await s.view.take(10).0)
+        let out = await s.view.take(10).0
         sessions.removeValue(forKey: id)
         log("🖥 stopped session \(id)")
         return "OK: stopped session \(id)" + (out.isEmpty ? "" : "\n" + out)
