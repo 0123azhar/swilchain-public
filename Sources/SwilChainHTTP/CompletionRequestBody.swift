@@ -7,7 +7,7 @@ extension HTTPLLM {
         var body: JSON = ["model": J(r.model ?? model), "stream": true]
         var system = [JSON]()
         var messages = [JSON]()
-        for message in r.messages {
+        for (i, message) in r.messages.enumerated() {
             let blocks: [JSON] = message.content.compactMap {
                 switch $0 {
                 case let .image(data, mime):
@@ -20,7 +20,10 @@ extension HTTPLLM {
                 }
             }
             if anthropic && message.role == .system { system += blocks; continue }
-            if anthropic && blocks.isEmpty && message.toolCalls.isEmpty && message.role != .tool { continue }   // so is a message without one
+            if anthropic && blocks.isEmpty && message.toolCalls.isEmpty && message.role != .tool {               // so is a message without one
+                if message.role == .user, i == r.messages.count - 1 { throw SwilError.value("The last message has no text") }
+                continue
+            }
             var wire: JSON = ["role": J(message.role.rawValue), "content": .array(blocks)]
             if !anthropic, blocks.allSatisfy({ $0["type"] == "text" }) {
                 wire["content"] = J(blocks.map { $0["text"].s }.joined())
@@ -43,6 +46,10 @@ extension HTTPLLM {
                 }
             }
             messages.append(wire)
+        }
+        // Anthropic refuses a conversation that opens with an answer, such as a greeting or what a history limit left of an exchange.
+        if anthropic, let first = messages.first, first["role"] != "user" {
+            messages.insert(["role": "user", "content": [["type": "text", "text": "…"]]], at: 0)
         }
         body["messages"] = .array(messages)
         if !system.isEmpty { body["system"] = .array(system) }

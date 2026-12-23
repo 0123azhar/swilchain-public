@@ -11,34 +11,39 @@ Agents
 - `ToolAgent` no longer passes off a failed reply as an answer. A refusal, and a reply that a token limit ended before it said
   anything or inside its tool calls, throws and leaves the history as it was. Such a turn used to answer with an empty text,
   or to run a tool that the model had not finished asking for. An answer that was cut off says so in `data["stopped"]`, and an
-  agent that asked for it reads that it is not complete.
-- A long conversation keeps working. The history limit could leave an answer in front, and an empty reply was sent along;
-  Anthropic refuses both. After a turn with `fresh`, later turns continue from that turn. They used to return to the old
-  topic.
+  agent that asked for it reads that it is not complete. An `afterLLM` hook can still answer in the place of a refusal.
+- A long conversation keeps working with Anthropic, which refuses blank messages and a conversation that opens with an answer. An
+  empty reply is no longer sent along, and an answer that a history limit left in front, or a greeting, follows a message
+  "…". A blank question throws.
+- After a turn with `fresh`, later turns continue from that turn. They used to return to the old topic. A turn that brings only
+  data is remembered as JSON.
 - Structured answers work with Anthropic and OpenAI. The schema that `JSONSchema(for:)` derives is sent in the form that they
-  enforce (both refuse it otherwise), and the agent's text is the JSON. It used to be empty.
+  enforce (both refuse it otherwise), and the agent's text is the JSON. It used to be empty. Dictionaries have no such form.
 - The model reads the whole answer of an MCP tool, a sub-agent or a remote agent. It was cut after 20 lines, or 200 characters
   for an error, before the agent's own limit (`Settings.toolResultChars`) applied. A result over that limit now ends in a line
   that says so.
-- Every part of an MCP tool's answer reaches the model. Embedded files were dropped, so a server that returns a file that way
-  seemed to return nothing. An image, a binary file or a link is named in one line.
-- A remote A2A agent may answer with a message instead of a task, ask something back (`input-required` ends the wait, and the
-  tool names the `context_id` to answer with), and reply with data and files. An agent card in any language gives a tool name
-  that model providers accept.
+- The text files that an MCP tool embeds in its answer reach the model, and so does structured content without a text beside it.
+  Both were dropped, so a server that returns a file that way seemed to return nothing. An image, a binary file or a link is
+  named in one line.
+- A remote A2A agent may answer with a message instead of a task, ask something back, and reply with data and files. A question
+  (`input-required`) ends the wait, the tool names the `context_id` to answer with, and the next message in that context goes to
+  the task that asked. An agent card in any language gives a tool name that model providers accept.
 
 Safety
 
-- File tools refuse a path that leaves the workspace through a link to something that does not exist yet.
+- File tools refuse a path that leaves the workspace through a link to something that does not exist yet, or in a long chain of
+  links. A zero byte in a search pattern is an error. It used to end the app.
 - Input guardrails also check `AgentInput.data`, and guardrails read tool arguments with their letters as they are. A rule for
   "Jürgen" never matched, because the text said `J\u00fcrgen`.
-- Cancelling a `BackendAgent` turn, or a backend's `run`, ends the CLI and everything that it started. The CLI used to run on
-  and edit files. A turn that waits for the one before it ends at once and never starts.
+- Cancelling a `BackendAgent` turn, or a backend's `run`, ends the CLI and everything that it started, also what a tool left in the
+  background and what does not listen. The CLI used to run on and edit files. A turn that waits for the one before it ends at
+  once and never starts.
 
 Diagnostics
 
-- A captured turn whose model call broke off, or whose backend run reported no total, is `partial` with unknown counts. It
-  used to cost 0. A backend's cached tokens are part of the captured input, as documented, and a capture reports an opaque
-  boundary for a remote agent.
+- A captured turn whose model call broke off, or whose backend run reported no usage, is `partial`, and a count that nobody
+  reported is unknown. It used to be 0. A run whose first attempt reported nothing is `partial` too. A backend's cached tokens are
+  part of the captured input, as documented, and a capture reports an opaque boundary for a remote agent.
 - `why(_:)` still explains a retried model call after more than 126 tool results. The link to the retry was the one that the
   link limit dropped.
 
@@ -47,7 +52,8 @@ Tools and retrieval
 - Programs get their arguments byte by byte. Foundation splits a letter such as "ö" in two and a Korean syllable into its
   letters, so `file_search` found nothing for them, and prompts and paths arrived in another spelling.
 - `file_search` shows a file name with letters outside ASCII as it is, so that `file_read` finds it. The file tools leave out
-  what git ignores also when the workspace is a folder inside a repository.
+  what git ignores also when the workspace is a folder inside a repository, and an error of git is a `FAIL`, not an empty list.
+  `Workspace(root:)` takes a folder that is given through a link.
 - Keyword retrieval finds words of any script. It knew ASCII letters only, so "Öffnungszeiten" or "доставки" found nothing.
   Stale and expired documents no longer use up the places of current ones.
 - `TypedTool` names the field of a wrong date, as it does for every other argument.
@@ -56,6 +62,7 @@ Tools and retrieval
 
 - `HTTPLLM` asks Anthropic for up to 16,000 tokens when a request sets no `maxTokens`. It used to ask for 4,096, which the
   model's thinking can use up alone.
+- `HTTPLLM` reads the finish reasons `eos` and `eos_token`, which Together and Hugging Face send, as `StopReason.endTurn`.
 
 ## 0.4.1
 

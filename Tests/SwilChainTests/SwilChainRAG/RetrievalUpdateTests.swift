@@ -160,6 +160,17 @@ final class RetrievalUpdateTests: Base {
         }
     }
 
+    /// "SwiftUIの使い方" is one run of letters, and what is written about SwiftUI holds only a part of it.
+    func testAWordInsideTextWithoutSpacesIsFound() throws {
+        let (_, rag) = open("mixed.db") { nil }
+        for (name, text) in ["ui": "SwiftUI redraws a view when its state changes.", "db": "SQLite writes in a transaction.", "ios": "A widget on iOS gets a timeline.",
+                             "ko": "배송은 사흘 걸립니다."] { _ = try rag.upsert(scope: "app", source: name, text: text, kind: "doc") }
+        for (question, name) in [("SwiftUIの使い方を教えて", "ui"), ("SwiftUI는 무엇인가요", "ui"), ("用SwiftUI写界面", "ui"), ("如何优化SQLite查询", "db"), ("iOSで画面を更新する", "ios"),
+                                 ("배송은", "ko"), ("배송은".decomposedStringWithCanonicalMapping, "ko")] {
+            XCTAssertEqual(try rag.search(RetrievalQuery(text: question, scopes: ["app"])).map(\.source), [name], question)
+        }
+    }
+
     func testAnEmbeddingPausedAfterItsCommitNeverStoresAVectorForTextItsPassageNoLongerHas() throws {
         for pause in ["before the embedder is looked up", "inside the embed call"] {
             for change in ["update", "remove, then add another"] {

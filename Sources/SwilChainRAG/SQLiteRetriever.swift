@@ -89,7 +89,7 @@ public struct PassageStore: Sendable {
 
 /// FTS5 BM25 ranking over the query's words (two or more letters or digits of any script, stop words dropped, at most 24, any may
 /// match). Text written without spaces, such as Japanese or Thai, is found only by a whole run of it, so add an
-/// ``EmbeddingRetriever`` for it.
+/// ``EmbeddingRetriever`` for it; a Latin word or a number inside such a run is searched for as well.
 public struct FTS5KeywordRetriever: PassageRanker, SyncRetriever {
     @_spi(Internal) public static let stopWords = Set("a an and are as at be by for from how in is it of on or that the this to was what when where which who why with do does"
         .split(separator: " ").map(String.init))
@@ -99,7 +99,7 @@ public struct FTS5KeywordRetriever: PassageRanker, SyncRetriever {
     public init(store: PassageStore) { self.store = store }
 
     public func rank(_ q: RetrievalQuery, limit: Int) throws -> [RankedPassage] {
-        let terms = Rx("[\\p{L}\\p{M}\\p{N}_]{2,}").all(q.text).map { $0[0] }.filter { !Self.stopWords.contains($0.lowercased()) }.prefix(24)
+        let terms = Self.terms(q.text).prefix(24)
         guard !terms.isEmpty else { return [] }
         var sql = "SELECT rowid id, bm25(rag_fts) AS score FROM rag_fts WHERE rag_fts MATCH ? AND scope IN (\(PassageStore.marks(q.scopes)))"
             + (q.kinds.isEmpty ? "" : " AND kind IN (\(PassageStore.marks(q.kinds)))")
@@ -109,6 +109,14 @@ public struct FTS5KeywordRetriever: PassageRanker, SyncRetriever {
             args.append(now())
         }
         return try store.db.q(sql + " ORDER BY score LIMIT ?", args: args + [limit]).map { RankedPassage(passage: $0["id"].int, score: -$0["score"].dbl) }
+    }
+
+    /// The words to search for. "SwiftUIの使い方" is one run of letters, and passages about SwiftUI hold only a part of it.
+    static func terms(_ text: String) -> [String] {
+        let word = Rx("[\\p{L}\\p{M}\\p{N}_]{2,}"), latin = Rx("[\\p{Latin}\\p{N}_][\\p{Latin}\\p{M}\\p{N}_]+")
+        return word.all(text.precomposedStringWithCanonicalMapping).map { $0[0] }.flatMap { run in
+            [run] + latin.all(run).map { $0[0] }.filter { $0 != run }
+        }.filter { !stopWords.contains($0.lowercased()) }
     }
 
     /// Hits scored by BM25.

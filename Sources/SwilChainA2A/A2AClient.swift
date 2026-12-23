@@ -1,7 +1,8 @@
 // A2A client (v1.0 JSON-RPC): call a remote agent, and wrap it as an Agent (A2ARemoteAgent) or as a Tool (A2ARemoteTool).
-// SendMessage waits for the server; a task that comes back unfinished is polled with GetTask until it ends, waits for the caller or
-// `timeout` passes.
+// SendMessage waits for the server; a task that comes back unfinished is polled with GetTask until it ends, asks the caller something
+// or `timeout` passes.
 import Foundation
+import os
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainAgents
 
@@ -19,6 +20,9 @@ public final class A2AClient: Sendable {
     /// Task deadline and delay between polls, in seconds.
     public let timeout: Double, pollEvery: Double
     let headers: @Sendable () -> [String: String], transport: Transport
+    /// The task of a context that asked the caller something: the next message in the context answers it.
+    private let asking = OSAllocatedUnfairLock(initialState: [String: String]())
+    static let maxAsking = 100
 
     /// Creates a client for a JSON-RPC endpoint. Headers are resolved for each exchange.
     public init(url: String, headers: @escaping @Sendable () -> [String: String] = { [:] }, timeout: Double = 300, pollEvery: Double = 1,
@@ -48,31 +52,46 @@ public final class A2AClient: Sendable {
     }
 
     /// One method call: its result, or `.transport("A2A <code>: <message>")`.
-    public func call(_ method: String, _ params: JSON) async throws -> JSON {
+    public func call(_ method: String, _ params: JSON) async throws -> JSON { try Self.result(await exchange(method, params)) }
+
+    /// The server's reply to one method call: it holds a result or an error.
+    private func exchange(_ method: String, _ params: JSON) async throws -> JSON {
         let body = Data((["jsonrpc": "2.0", "id": J(UUID().uuidString.lowercased()), "method": J(method), "params": params] as JSON).dump().utf8)
         let h = headers().merging(["Content-Type": "application/json", "A2A-Version": "1.0"]) { a, _ in a }
         let (status, data) = try await transport(url, "POST", h, body, min(timeout, 100))
-        guard let reply = JSON.parse(String(decoding: data, as: UTF8.self)) else { throw SwilError.transport("A2A HTTP \(status) from \(url)") }
+        guard let reply = JSON.parse(String(decoding: data, as: UTF8.self)), status == 200 || !reply["error"].isNull else {
+            throw SwilError.transport("A2A HTTP \(status) from \(url)")
+        }
+        return reply
+    }
+
+    private static func result(_ reply: JSON) throws -> JSON {
         if !reply["error"].isNull { throw SwilError.transport("A2A \(reply["error"]["code"].int): \(reply["error"]["message"].s)") }
-        guard status == 200 else { throw SwilError.transport("A2A HTTP \(status) from \(url)") }
         return reply["result"]
     }
 
-    /// Send a message and return the task once it has ended or waits for the caller, or as it is after `timeout`. An agent that
-    /// answers with a message instead of a task gives the same JSON: a completed task without an id, its status holding the message.
+    /// Send a message and return the task once it has ended or asks the caller something, or as it is after `timeout`. The next message
+    /// in the `contextId` of a task that asks goes to that task as the answer. An agent that answers with a message instead of a task
+    /// gives the same JSON: a completed task without an id, its status holding the message.
     public func send(_ text: String, data: JSON? = nil, contextId: String? = nil, wait: Bool = true) async throws -> JSON {
         var parts: [JSON] = []
         if !text.isEmpty { parts.append(["text": J(text)]) }
         if let d = data { parts.append(["data": d]) }
         var m: JSON = ["messageId": J(UUID().uuidString.lowercased()), "role": "ROLE_USER", "parts": .array(parts)]
-        if let c = contextId { m["contextId"] = J(c) }
-        let result = try await call("SendMessage", ["message": m, "configuration": ["returnImmediately": .bool(!wait)]])
+        if let c = contextId {
+            m["contextId"] = J(c)
+            // By the protocol a message goes on with a task only when it names it: the context alone starts another task there.
+            if let task = asking.withLock({ $0[c] }) { m["taskId"] = J(task) }
+        }
+        let reply = try await exchange("SendMessage", ["message": m, "configuration": ["returnImmediately": .bool(!wait)]])
+        if let c = contextId { asking.withLock { $0[c] = nil } }           // answered or refused; a message that got no reply can be sent again
+        let result = try Self.result(reply)
         if case .object = result["message"] {
             return ["contextId": J(result["message"]["contextId"].str ?? contextId ?? ""),
                     "status": ["state": "TASK_STATE_COMPLETED", "message": result["message"]]]
         }
-        var task = result["task"]
-        guard !task["id"].s.isEmpty else { throw SwilError.transport("A2A: neither a task nor a message from \(url)") }
+        var task = noted(result["task"])
+        guard case .object = task, Self.finished(task) || !task["id"].s.isEmpty else { throw SwilError.transport("A2A: neither a task nor a message from \(url)") }
         let deadline = now() + timeout
         while wait, !Self.finished(task), now() < deadline {
             try await Task.sleep(nanoseconds: UInt64(max(pollEvery, 0) * 1e9))
@@ -83,33 +102,47 @@ public final class A2AClient: Sendable {
 
     /// Fetches one task with an optional cap on the number of messages returned.
     public func get(_ id: String, historyLength: Int? = nil) async throws -> JSON {
-        try await call("GetTask", historyLength.map { ["id": J(id), "historyLength": .int($0)] } ?? ["id": J(id)])
+        noted(try await call("GetTask", historyLength.map { ["id": J(id), "historyLength": .int($0)] } ?? ["id": J(id)]))
     }
     /// Lists tasks visible to the authenticated caller.
     public func list(_ params: JSON = [:]) async throws -> JSON { try await call("ListTasks", params) }
     /// Requests cancellation and returns the server's task result.
-    public func cancel(_ id: String) async throws -> JSON { try await call("CancelTask", ["id": J(id)]) }
+    public func cancel(_ id: String) async throws -> JSON { noted(try await call("CancelTask", ["id": J(id)])) }
+
+    /// Remembers whether the task asks the caller something, and returns it.
+    private func noted(_ task: JSON) -> JSON {
+        let context = task["contextId"].s, id = task["id"].s
+        asking.withLock { tasks in
+            if Self.state(task) == "input-required", !context.isEmpty, !id.isEmpty {
+                if tasks.count >= Self.maxAsking { tasks.removeAll() }
+                tasks[context] = id
+            } else if tasks[context] == id { tasks[context] = nil }
+        }
+        return task
+    }
 
     /// "completed", "working", … from a v1.0 or v0.3 task.
     public static func state(_ task: JSON) -> String {
         task["status"]["state"].s.replacingOccurrences(of: "TASK_STATE_", with: "").lowercased().replacingOccurrences(of: "_", with: "-")
     }
-    /// Whether polling can stop for this task state: the task has ended, or it waits for the caller (`input-required`,
-    /// `auth-required`).
+    /// Whether polling can stop for this task state: the task has ended, or it asks the caller something (`input-required`). One that
+    /// waits for an authorization (`auth-required`) goes on by itself once that is given elsewhere.
     public static func finished(_ task: JSON) -> Bool {
         let state = state(task)
-        return A2AServer.terminal.contains(state) || state == "input-required" || state == "auth-required"
+        return A2AServer.terminal.contains(state) || state == "input-required"
     }
-    /// The reply as text: the artifacts' parts, else the status message's. A data part is given as JSON, and a file as one line that
-    /// names it.
+    /// The reply as text: the artifacts' parts, else the status message's; both for a task that asks something. A data part is given as
+    /// JSON, and a file as one line that names it.
     public static func reply(_ task: JSON) -> String {
-        let parts = task["artifacts"].arr.flatMap { $0["parts"].arr } + (task["artifacts"].arr.isEmpty ? task["status"]["message"]["parts"].arr : [])
+        let made = task["artifacts"].arr.flatMap { $0["parts"].arr }
+        let parts = made + (task["artifacts"].arr.isEmpty || state(task) == "input-required" ? task["status"]["message"]["parts"].arr : [])
         return parts.compactMap { part in
             if let t = part["text"].str { return t }
             if !part["data"].isNull { return part["data"].readable(indent: 1) }
             let file = part["file"].isNull ? part : part["file"]                      // v0.3 nests what v1.0 says on the part
             let facts = ["filename", "name", "url", "uri", "mediaType", "mimeType"].compactMap { file[$0].str }
-            return facts.isEmpty ? nil : "[file: \(facts.joined(separator: ", "))]"
+            guard !facts.isEmpty || !file["raw"].isNull || !file["bytes"].isNull else { return nil }
+            return "[file" + (facts.isEmpty ? "" : ": " + facts.joined(separator: ", ")) + "]"
         }.joined(separator: "\n")
     }
 }
@@ -184,10 +217,13 @@ public struct A2ARemoteTool: SyncTool {
     }
 
     /// Named and described by the agent's card. In the name, characters other than ASCII letters and digits become `_`, and it ends
-    /// after 64 characters, because model providers refuse other tool names.
+    /// after 64 characters, because model providers refuse other tool names. A name that loses letters that way ends in a hash of the
+    /// card's name, so that two such agents keep two names.
     public init(client: A2AClient, card: JSON, name: String? = nil) {
-        let slug = String(card["name"].s.lowercased().map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
-        self.init(client: client, name: name ?? ("a2a_" + slug).cut(64), description: card["description"].str ?? card["name"].s)
+        let title = card["name"].s
+        var tool = "a2a_" + String(title.lowercased().map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" })
+        if tool.count > 64 || title.contains(where: { !$0.isASCII && ($0.isLetter || $0.isNumber) }) { tool = tool.cut(55) + "_" + sha256Hex(title).cut(8) }
+        self.init(client: client, name: name ?? tool, description: card["description"].str ?? title)
     }
 
     /// `OK: <name> context <id>` and the whole reply, or `FAIL: <name>: <state or error>`. An agent that asks something back gives

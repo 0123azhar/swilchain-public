@@ -111,9 +111,9 @@ public actor ToolAgent: Agent {
     /// to this agent, the input's thread and one level deeper than its caller.
     ///
     /// A turn that throws adds nothing to the history. A guardrail that blocks the input or the answer throws `GuardrailBlocked`. A
-    /// refusal, and a reply cut off before it says anything or inside its tool calls, throws `SwilError.runtime`. A turn still
-    /// calling tools after `maxSteps` model calls throws ``StepLimitExceeded``. A cancelled turn throws `CancellationError` and starts
-    /// no more model or tool calls.
+    /// refusal that no `afterLLM` hook answers, and a reply cut off before it says anything or inside its tool calls, throws
+    /// `SwilError.runtime`. A turn still calling tools after `maxSteps` model calls throws ``StepLimitExceeded``. A cancelled turn
+    /// throws `CancellationError` and starts no more model or tool calls.
     public func respond(_ input: AgentInput) async throws -> AgentOutput { try await run(input, emit: nil) }
 
     /// One turn, streamed: each model call streams its text, and tool calls and answers are reported as they happen.
@@ -179,20 +179,26 @@ public actor ToolAgent: Agent {
             usage.output += c.usage.output
             if let cost = c.usage.costUsd { usage.costUsd = (usage.costUsd ?? 0) + cost }
             messages.append(c.message)
-            let stopped = try Self.stopped(c, agent: name)
+            var said = Self.answer(c.message)
+            if case .refusal = c.stopReason {          // its text leaves the turn in the error, so the guardrails see it first
+                if !guardrails.isEmpty, !said.trimmed.isEmpty { said = try await Guardrails.output(guardrails, said, context: context) }
+                throw SwilError.runtime("\(name): the model refused to answer" + (said.trimmed.isEmpty ? "" : ": " + said.trimmed.cut(300)))
+            }
+            let stopped = try Self.stopped(c, said, agent: name)
             guard !c.message.toolCalls.isEmpty else {
-                let answer = guardrails.isEmpty ? Self.text(c.message) : try await Guardrails.output(guardrails, Self.text(c.message), context: context)
+                let answer = guardrails.isEmpty ? said : try await Guardrails.output(guardrails, said, context: context)
                 try Task.checkCancellation()           // a model that answered after the cancellation does not complete the turn
                 if let conv = conversation {
-                    let user = ChatTurn(role: "user", text: text, at: asked, metadata: input.fresh ? [Self.freshKey: true] : [:])
+                    let question = text.trimmed.isEmpty ? data?.readable() ?? text : text           // data alone is remembered as its JSON
+                    let user = ChatTurn(role: "user", text: question, at: asked, metadata: input.fresh && !input.onlyThisTurn ? [Self.freshKey: true] : [:])
                     try await conv.append(input.thread, [user, ChatTurn(role: "assistant", text: answer, at: now())])
                 }
                 let u: JSON = ["input": .int(usage.input), "cached": .int(usage.cached), "output": .int(usage.output),
                                "cost_usd": usage.costUsd.map { .double($0) } ?? .null]
-                var data: JSON = ["steps": .int(step), "tools": .array(called.map { .string($0) }), "usage": u]
-                if let stopped { data["stopped"] = J(stopped) }
+                var facts: JSON = ["steps": .int(step), "tools": .array(called.map { .string($0) }), "usage": u]
+                if let stopped { facts["stopped"] = J(stopped) }
                 cap?.end(nil, final: issuer)
-                return AgentOutput(text: answer, data: data, engine: llm.id)
+                return AgentOutput(text: answer, data: facts, engine: llm.id)
             }
             let calls = c.message.toolCalls
             called += calls.map { $0.name }
@@ -230,33 +236,43 @@ public actor ToolAgent: Agent {
     }
 
     /// Marks, in a user turn's metadata, that the conversation started over with it.
-    static let freshKey = "fresh"
+    static let freshKey = "swilchain.fresh"
 
-    /// The stored turns that a request can carry on from: those since the conversation last started over. Providers refuse a message
-    /// without text, and a conversation that opens with an answer, as a history limit can leave it: both are left out.
+    /// The stored turns that a request carries on from: those since the conversation last started over, without any that have no text,
+    /// which providers refuse.
     static func replay(_ stored: [ChatTurn]) -> [ChatTurn] {
         let turns = stored.filter { $0.role == "user" || $0.role == "assistant" }
-        let start = turns.lastIndex { $0.metadata[freshKey].truthy } ?? 0
-        return Array(turns[start...].filter { !$0.text.trimmed.isEmpty }.drop(while: { $0.role != "user" }))
+        let start = turns.lastIndex { $0.role == "user" && $0.metadata[freshKey].truthy } ?? 0
+        return turns[start...].filter { !$0.text.trimmed.isEmpty }
     }
 
-    /// Why the provider ended a reply before the model was done; nil when the model finished. Throws when there is nothing to go on
-    /// with: a refusal, a reply cut off before it said anything, or tool calls cut off at a token limit, where the last may be
-    /// incomplete.
-    static func stopped(_ c: Completion, agent: String) throws -> String? {
-        let said = text(c.message).trimmed, calling = !c.message.toolCalls.isEmpty, reason: String
+    /// The reasons, besides the token limit, with which providers say that they broke a reply off.
+    static let cutOffs: Set = ["model_context_window_exceeded", "model_length", "pause_turn", "insufficient_system_resource", "error"]
+
+    /// Why the provider broke a reply off; nil when the model finished, which any reason that is not known to be a cut-off counts as.
+    /// Throws when there is nothing to go on with: a reply cut off before it said anything, or inside its tool calls, where the last
+    /// may be incomplete.
+    static func stopped(_ c: Completion, _ said: String, agent: String) throws -> String? {
+        let reason: String
         switch c.stopReason {
-        case .endTurn, .toolUse, .stopSequence: return nil
-        case .refusal: throw SwilError.runtime("\(agent): the model refused to answer" + (said.isEmpty ? "" : ": " + said.cut(300)))
         case .maxTokens: reason = "max_tokens"
-        case .other(let raw): reason = raw
+        case .other(let raw) where cutOffs.contains(raw): reason = raw
+        default: return nil
         }
-        let limit = ["max_tokens", "model_context_window_exceeded"].contains(reason)
-        if calling ? limit : said.isEmpty {
-            throw SwilError.runtime("\(agent): the reply was cut off (\(reason)) before it " + (calling ? "finished its tool calls" : "said anything")
-                + (reason == "max_tokens" ? "; raise maxTokens" : ""))
-        }
-        return reason
+        let calling = !c.message.toolCalls.isEmpty
+        guard calling || said.trimmed.isEmpty else { return reason }
+        throw SwilError.runtime("\(agent): the reply was cut off (\(reason)) before it " + (calling ? "finished its tool calls" : "said anything")
+            + (reason == "max_tokens" ? "; raise maxTokens" : ""))
+    }
+
+    /// The completion after the hooks. A hook that wrote another text over a refusal answers for the model.
+    static func settled(_ hooked: Completion, from c: Completion) -> Completion {
+        guard case .refusal = hooked.stopReason else { return hooked }
+        let said = answer(hooked.message)
+        guard !said.trimmed.isEmpty, said != answer(c.message) else { return hooked }
+        var out = hooked
+        out.stopReason = .endTurn
+        return out
     }
 
     /// Where the provider's own response stands behind the completion the agent acts on.
@@ -326,7 +342,7 @@ public actor ToolAgent: Agent {
                 }
                 var provider = Provenance(responded: responded, replaced: nil, origins: c.message.toolCalls.indices.map { .provider($0) })
                 if middleware.isEmpty { return (c, provider) }
-                guard let cap else { return (try await Middlewares.completion(middleware, c, context: context), provider) }
+                guard let cap else { return (Self.settled(try await Middlewares.completion(middleware, c, context: context), from: c), provider) }
                 // Each middleware that changes the completion is one transformation of the previous version; a call keeps the
                 // origin of the call it matches in that version, and a call it created or changed names that middleware.
                 var out = c
@@ -342,7 +358,7 @@ public actor ToolAgent: Agent {
                     }
                     out = next
                 }
-                return (out, provider)
+                return (Self.settled(out, from: c), provider)
             } catch {
                 if Task.isCancelled || error is CancellationError {
                     cap?.record(.modelFailed, [CaptureLink(.endOf, sent)]) { $0.outcome = .cancelled; $0.reason = .cancelled; $0.attempt = attempt }
@@ -517,6 +533,7 @@ public actor ToolAgent: Agent {
             } catch { throw cancelled(after: decision) }
             enabledBy = decision
         }
+        let whole = last.text.count
         var result = Self.fit(last.text, limit), producer = last.ended
         if !middleware.isEmpty {
             if let cap {
@@ -527,14 +544,14 @@ public actor ToolAgent: Agent {
                     if by == nil, next != result { by = cap.session.code(String(describing: type(of: m))) }
                     result = next
                 }
-                result = Self.fit(result, limit)
+                result = Self.fit(result, limit, of: whole)
                 if let by, result != before { producer = cap.record(.resultTransformed, [CaptureLink(.producedBy, producer)] + about) { $0.source = by } }
-            } else { result = Self.fit(try await Middlewares.toolResult(middleware, call, result, context: context), limit) }
+            } else { result = Self.fit(try await Middlewares.toolResult(middleware, call, result, context: context), limit, of: whole) }
         }
         var withheld: Guardrails.Decision?
         if !guardrails.isEmpty {
             let d = try await Guardrails.toolResultDecision(guardrails, call, result, context: context, onThrow: onThrow)
-            result = Self.fit(d.text, limit)
+            result = Self.fit(d.text, limit, of: whole)
             if d.verdict != "allow" { withheld = d }
         }
         let id = cap?.record(.toolResult, about + [CaptureLink(.producedBy, producer)]) {
@@ -648,11 +665,19 @@ public actor ToolAgent: Agent {
     }
 
     /// A tool result in at most `limit` characters. A cut one ends in a line that says so: a model must not take a part for the whole.
-    static func fit(_ result: String, _ limit: Int) -> String {
+    /// `whole` is the length of the tool's answer when `result` is what an earlier cut and the hooks after it made of it.
+    static func fit(_ result: String, _ limit: Int, of whole: Int = 0) -> String {
         let n = result.count
         guard n > limit else { return result }
-        let note = "\n... cut here: the whole result has \(n) characters"
+        let note = "\n... cut here: the whole result has \(max(n, whole)) characters"
         return note.count < limit ? result.cut(limit - note.count) + note : result.cut(limit)
+    }
+
+    /// The answer in a reply: its text, or its structured parts as JSON when it has none.
+    static func answer(_ m: Message) -> String {
+        let said = m.content.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: "\n")
+        let data = m.content.compactMap { if case .json(let j) = $0 { j.readable() } else { nil } }.joined(separator: "\n")
+        return said.trimmed.isEmpty && !data.isEmpty ? data : said
     }
 
     /// The text of a message: its text parts, and structured parts as JSON, joined.

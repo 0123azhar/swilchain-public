@@ -88,7 +88,7 @@ public struct ChatSession: Sendable, Equatable {
 public protocol ConversationMemory: Sendable {
     /// Reads stored turns in conversation order.
     func history(_ thread: String) async throws -> [ChatTurn]
-    /// Keeps the newest `limit` turns.
+    /// Keeps the newest `limit` turns, each with its metadata: an agent marks there where a conversation started over.
     func append(_ thread: String, _ turns: [ChatTurn]) async throws
     /// Replaces the history with the newest `limit` of `turns`; the session stays.
     func replace(_ thread: String, _ turns: [ChatTurn]) async throws
@@ -106,7 +106,7 @@ public protocol ConversationMemory: Sendable {
 public protocol SyncConversationMemory: ConversationMemory {
     /// Reads stored turns in conversation order on the calling thread.
     func history(_ thread: String) throws -> [ChatTurn]
-    /// Keeps the newest `limit` turns.
+    /// Keeps the newest `limit` turns, each with its metadata: an agent marks there where a conversation started over.
     func append(_ thread: String, _ turns: [ChatTurn]) throws
     /// Replaces the history with the newest `limit` of `turns`; the session stays.
     func replace(_ thread: String, _ turns: [ChatTurn]) throws

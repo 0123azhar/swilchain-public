@@ -13,6 +13,8 @@ public struct AgentInput: Sendable {
     public var data: JSON? = nil
     /// Whether the conversation starts over with this turn. Later turns of the thread continue from here.
     public var fresh = false
+    /// Set with `fresh` when this turn alone does without the earlier conversation: later turns of the thread see all of it.
+    @_spi(Internal) public var onlyThisTurn = false
 
     /// Builds a turn for the given conversation.
     public init(text: String, thread: String, data: JSON? = nil, fresh: Bool = false) {
