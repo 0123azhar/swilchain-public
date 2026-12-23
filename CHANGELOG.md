@@ -43,6 +43,8 @@ Tools and retrieval
 - A document that a filter excludes when it is ingested again leaves the index. Its earlier text stayed and was found.
 - `WebDocumentLoader` loads a page of developer.apple.com whose address has a "#" or a "?" in it.
 - An MCP server's error without a message is a failure. The tool call was an "OK" with nothing in it.
+- `WebDocumentLoader` reads a page to its end. A "<" in a script, as in `if (a < b)`, hid everything after it, so that most of the
+  page was missing or the page had "no readable text". What a page has commented out stays out.
 
 ## 0.4.2
 

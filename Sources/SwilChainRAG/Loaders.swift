@@ -42,7 +42,8 @@ public enum TextExtract: Sendable {
     public static func html(_ html: String) -> (title: String, text: String) {
         let skipTags: Set<String> = ["script", "style", "nav", "footer", "header", "noscript", "svg", "form"]
         let blockTags: Set<String> = ["p", "li", "div", "tr", "br", "section"]
-        var out = "", title = "", skip = 0, inTitle = false
+        var out = "", title = "", skip = 0, inTitle = false, comments = true
+        var raw = ""                                                  // the script or style that is open: only its own end is a tag in it
         var i = html.startIndex
         let lastEnd = html.lastIndex(of: ">") ?? i                    // no tag ends after it: do not search for one from every `<`
         func unescape(_ s: String) -> String {
@@ -50,13 +51,23 @@ public enum TextExtract: Sendable {
                 .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&amp;", with: "&")
         }
         while i < html.endIndex {
-            if html[i] == "<", i < lastEnd, let close = html[i...].firstIndex(of: ">") {
+            if comments, raw.isEmpty, html[i...].hasPrefix("<!--") {
+                var end = html[i...].firstIndex(of: ">")
+                while let e = end, !html[..<e].hasSuffix("--") { end = html[html.index(after: e)...].firstIndex(of: ">") }
+                if let end { i = html.index(after: end); continue }
+                comments = false                                      // no comment ends after it: do not search from every one
+            }
+            let markup = html[i] == "<" && i < lastEnd && (raw.isEmpty || html[i...].prefix(raw.count + 2).lowercased() == "</" + raw)
+            if markup, let close = html[i...].firstIndex(of: ">") {
                 let inner = html[html.index(after: i)..<close]
                 let end = inner.hasPrefix("/")
                 let tag = String(inner.drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }).lowercased()
                 if end {
+                    if tag == raw { raw = "" }
                     if skipTags.contains(tag), skip > 0 { skip -= 1 } else if tag == "title" { inTitle = false }
-                } else if skipTags.contains(tag) { if !inner.hasSuffix("/") { skip += 1 } }
+                } else if skipTags.contains(tag) {
+                    if !inner.hasSuffix("/") { skip += 1; raw = ["script", "style"].contains(tag) ? tag : "" }
+                }
                 else if tag == "title" { inTitle = true }
                 else if ["h1", "h2", "h3"].contains(tag) { out += "\n\n" + String(repeating: "#", count: Int(tag.dropFirst()) ?? 1) + " " }
                 else if blockTags.contains(tag) { out += "\n\n" }
