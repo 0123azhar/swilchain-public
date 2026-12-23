@@ -185,16 +185,38 @@ public struct Rx: Sendable {
 
     /// Symlink-resolved absolute path, in the same form whether or not its last parts exist yet. Foundation alone resolves no link
     /// at all on the way to something missing, so a new file behind a link would seem to lie beside that link.
-    @_spi(Internal) public static func resolve(_ path: String) -> String { resolve(path, links: 32) }
-
-    private static func resolve(_ path: String, links: Int) -> String {
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        if url.path == "/" || exists(url.path) { return url.resolvingSymlinksInPath().path }
-        let folder = resolve(url.deletingLastPathComponent().path, links: links)
-        if links > 0, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) {   // a link whose target is missing
-            return resolve(target.hasPrefix("/") ? target : join(folder, target), links: links - 1)
+    @_spi(Internal) public static func resolve(_ path: String) -> String {
+        // By bytes, as the system reads a path: a combining mark after "/" makes one Character with it.
+        func names(_ path: String) -> [String] { path.utf8.split(separator: UInt8(ascii: "/")).reversed().map { String(Substring($0)) } }
+        let given = URL(fileURLWithPath: path).standardizedFileURL.path
+        var ahead = names(given), links = 0
+        var folder: [String] = [], there = 0                   // the way so far without links, and how many of its parts exist
+        while let name = ahead.popLast() {
+            if name == "." { continue }
+            if name == ".." {
+                _ = folder.popLast()
+                there = min(there, folder.count)
+                continue
+            }
+            folder.append(name)
+            guard there == folder.count - 1 else { continue }  // below something missing there are no links
+            let place = "/" + folder.joined(separator: "/")
+            var info = stat()
+            guard lstat(place, &info) == 0 else { continue }
+            guard info.st_mode & S_IFMT == S_IFLNK else { there += 1; continue }
+            var bytes = [CChar](repeating: 0, count: Int(PATH_MAX))
+            let count = readlink(place, &bytes, bytes.count)
+            guard count > 0 else { continue }
+            links += 1
+            if links > 1000 { return given }                   // a loop: the system follows 32 links, so nothing can open this path
+            let target = String(decoding: bytes[..<count].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            folder.removeLast()
+            if target.utf8.first == UInt8(ascii: "/") { folder = []; there = 0 }
+            ahead += names(target)
         }
-        return join(folder, url.lastPathComponent)
+        // Foundation's form of what exists: "/tmp", not "/private/tmp".
+        let real = URL(fileURLWithPath: "/" + folder[..<there].joined(separator: "/")).resolvingSymlinksInPath().path
+        return there == folder.count ? real : (real == "/" ? "" : real) + "/" + folder[there...].joined(separator: "/")
     }
 
     /// Append with owner-only permissions (the outbox holds approval codes).
@@ -242,31 +264,42 @@ public struct Rx: Sendable {
         return nil
     }
 
+    /// nil for a program that is not there, and for arguments that no program can get (`unusable`).
     static func make(_ args: [String], cwd: String?, env: [String: String]?) -> Process? {
         _ = once
-        guard let first = args.first, let exe = which(first) ?? (first.contains("/") ? first : nil) else { return nil }
+        guard let first = args.first, !unusable(args), let exe = which(first) ?? (first.contains("/") ? first : nil) else { return nil }
         let p = Process()
-        command(p, exe, Array(args.dropFirst()))
+        command(p, exe, Array(args.dropFirst()), env: env)
         if let cwd = cwd, !cwd.isEmpty { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-        if let env = env { p.environment = env }
         return p
     }
 
-    /// Makes `p` run the program at `exe` with these arguments byte by byte. `Process` decomposes them: "ö" arrives as "o" and a
-    /// combining mark, a Korean syllable as its letters, so a search for them finds nothing and a prompt is not what was written.
-    /// Arguments that this would change go to a shell as escapes, and the shell then becomes the program.
-    @_spi(Internal) public static func command(_ p: Process, _ exe: String, _ args: [String]) {
+    /// Whether an argument holds a zero byte, which ends an argument. `Process` raises an exception for it that nothing in Swift can catch.
+    private static func unusable(_ args: [String]) -> Bool { args.contains { $0.utf8.contains(0) } }
+
+    /// The result of a command for which `make` gave nothing.
+    private static func notStarted(_ args: [String]) -> ShResult {
+        ShResult(code: 127, out: "", err: "\(args.first ?? "?"): " + (unusable(args) ? "an argument holds a zero byte" : "command not found"))
+    }
+
+    /// Makes `p` run the program at `exe` with these arguments byte by byte, in this environment (nil: the one of this process).
+    /// `Process` decomposes arguments: "ö" arrives as "o" and a combining mark, a Korean syllable as its letters, so a search for them
+    /// finds nothing and a prompt is not what was written. Arguments that this would change go to a shell as escapes, and the shell
+    /// then becomes the program.
+    @_spi(Internal) public static func command(_ p: Process, _ exe: String, _ args: [String], env: [String: String]? = nil) {
         let url = URL(fileURLWithPath: exe)
         p.executableURL = url
         p.arguments = args
+        if let env { p.environment = env }
         // The escapes must not push a long prompt past the size limit of a command line (1 MB with the environment).
-        guard let script = script([url.path] + args), script.utf8.count < 800_000, Files.executable(url.path) else { return }
+        guard let script = script([url.path] + args, env ?? environment()), script.utf8.count < 800_000, Files.executable(url.path) else { return }
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = ["-p", "-c", script]
     }
 
-    /// The shell script that becomes this command; nil when `Process` changes none of it.
-    private static func script(_ command: [String]) -> String? {
+    /// The shell script that becomes this command; nil when `Process` changes none of it. It is all ASCII: in some languages' encodings
+    /// a shell takes the last byte of a letter and what follows it for one letter, also when that is the end of the quotes.
+    private static func script(_ command: [String], _ env: [String: String]) -> String? {
         var known: [Unicode.Scalar: Bool] = [:]
         func changes(_ u: Unicode.Scalar) -> Bool {
             if u.isASCII { return false }
@@ -277,20 +310,19 @@ public struct Rx: Sendable {
             return k
         }
         guard command.contains(where: { $0.unicodeScalars.contains(where: changes) }) else { return nil }
-        var script = "exec"
-        for argument in command {
-            script += " $'"
-            for u in argument.unicodeScalars {
-                if changes(u) {
-                    for byte in String(u).utf8 { script += "\\" + String(byte, radix: 8) }
-                } else {
-                    if u == "'" || u == "\\" { script += "\\" }
-                    script.unicodeScalars.append(u)
+        func quoted(_ text: String) -> String {
+            var out = "$'"
+            for byte in text.utf8 {
+                if byte >= 0x80 { out += "\\" + String(byte, radix: 8) } else {
+                    if byte == UInt8(ascii: "'") || byte == UInt8(ascii: "\\") { out += "\\" }
+                    out.unicodeScalars.append(Unicode.Scalar(byte))
                 }
             }
-            script += "'"
+            return out + "'"
         }
-        return script
+        // macOS takes these variables from its own shell; the program gets them back.
+        let loader = env.filter { $0.key.hasPrefix("DYLD_") && $0.key.unicodeScalars.allSatisfy { $0 == "_" || ("A"..."Z").contains($0) || ("0"..."9").contains($0) } }
+        return (loader.map { "\($0.key)=\(quoted($0.value))" }.sorted() + ["exec"] + command.map(quoted)).joined(separator: " ")
     }
 
     @_spi(Internal) public final class CancellationToken: Sendable {
@@ -310,7 +342,7 @@ public struct Rx: Sendable {
 
     private static func runPooled(_ args: [String], cwd: String?, env: [String: String]?, input: String?, timeout: Double, cancellation: CancellationToken?) -> ShResult {
         if cancellation?.isCancelled == true { return ShResult(code: -SIGKILL, out: "", err: "") }   // the code a cancelled run reports
-        guard let p = make(args, cwd: cwd, env: env) else { return ShResult(code: 127, out: "", err: "\(args.first ?? "?"): command not found") }
+        guard let p = make(args, cwd: cwd, env: env) else { return notStarted(args) }
         let o = Pipe(), e = Pipe()
         let i: Pipe? = input == nil ? nil : Pipe()
         p.standardOutput = o
@@ -349,7 +381,7 @@ public struct Rx: Sendable {
     /// code 124 at `timeout`, or when it prints nothing for `idle` seconds (0 = never); `stalled` tells the two apart.
     @_spi(Internal) public static func stream(_ args: [String], cwd: String? = nil, timeout: Double, idle: Double = 0,
                               onLine: (String) -> Void) -> (result: ShResult, stalled: Bool) {
-        guard let p = make(args, cwd: cwd, env: nil) else { return (ShResult(code: 127, out: "", err: "\(args.first ?? "?"): command not found"), false) }
+        guard let p = make(args, cwd: cwd, env: nil) else { return (notStarted(args), false) }
         let o = Pipe()
         p.standardOutput = o
         p.standardError = o
@@ -398,25 +430,37 @@ public struct Rx: Sendable {
         return (ShResult(code: code, out: all, err: ""), stalled)
     }
 
-    /// Signal a process and all its descendants. They are found first, because a child of an ended process has another parent, and
-    /// signalled parents first: a shell whose child ends before it does goes on with its next command.
-    static func killTree(_ pid: Int32, _ signal: Int32 = SIGKILL) {
-        var all = [pid], i = 0
-        while i < all.count {
-            let found = children(all[i]).filter { !all.contains($0) }
-            all += found
-            i += 1
+    /// Signal a process and everything that it started, and return them. They are found first, because a child of an ended process has
+    /// another parent, and signalled parents first: a shell whose child ends before it does goes on with its next command. One that
+    /// ignores SIGTERM, as an interactive shell does, would do that too and is killed instead. What has lost its parent already, such
+    /// as a program that a shell left in the background, is still in the group that `Process` made.
+    @discardableResult
+    static func killTree(_ pid: Int32, _ signal: Int32 = SIGKILL) -> [Int32] {
+        var all = [pid], next = 0
+        func follow() {
+            while next < all.count {
+                all += pids(PROC_PPID_ONLY, all[next]).filter { !all.contains($0) }
+                next += 1
+            }
         }
-        for p in all { kill(p, signal) }
+        follow()
+        if getpgid(pid) == pid { for other in pids(PROC_PGRP_ONLY, pid).sorted() where !all.contains(other) { all.append(other); follow() } }
+        for p in all { kill(p, signal == SIGTERM && ignores(p, signal) ? SIGKILL : signal) }
+        return all
     }
 
-    /// The processes that this process started and that still run.
-    private static func children(_ pid: Int32) -> [Int32] {
-        let kind = UInt32(PROC_PPID_ONLY), size = MemoryLayout<pid_t>.size, room = proc_listpids(kind, UInt32(pid), nil, 0)
+    private static func ignores(_ pid: Int32, _ signal: Int32) -> Bool {
+        var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride, name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        return sysctl(&name, 4, &info, &size, nil, 0) == 0 && size > 0 && info.kp_proc.p_sigignore & (1 << UInt32(signal - 1)) != 0
+    }
+
+    /// The running processes with this parent (`PROC_PPID_ONLY`) or in this group (`PROC_PGRP_ONLY`).
+    static func pids(_ kind: Int32, _ id: Int32) -> [Int32] {
+        let size = MemoryLayout<pid_t>.size, room = proc_listpids(UInt32(kind), UInt32(id), nil, 0)
         guard room > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(room) / size)
-        let used = proc_listpids(kind, UInt32(pid), &pids, room)
-        return pids.prefix(max(0, Int(used)) / size).filter { $0 > 0 }
+        var found = [pid_t](repeating: 0, count: Int(room) / size)
+        let used = proc_listpids(UInt32(kind), UInt32(id), &found, room)
+        return found.prefix(max(0, Int(used)) / size).filter { $0 > 0 }
     }
 
     /// Start a process that outlives this one; its output is discarded.
@@ -431,13 +475,14 @@ public struct Rx: Sendable {
 }
 
 /// A child process read line by line with timeouts (provider CLIs, `codex app-server`, the MCP server in tests).
-@_spi(Internal) public final class LineProc: @unchecked Sendable {  // unchecked: queue and errText are guarded by cond; p and the pipes are let
+@_spi(Internal) public final class LineProc: @unchecked Sendable {  // unchecked: queue, errText and asked are guarded by cond; p and the pipes are let
     @_spi(Internal) public enum Next: Sendable { case line(String), eof, timeout }
     private let p: Process
     private let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
     private let cond = NSCondition()                           // thread-bound: next(timeout:) blocks its caller until a line arrives
     private var queue: [String?] = []
     private var errText = ""
+    private var asked: [Int32] = []                            // the processes that `terminate` asked to end
 
     @_spi(Internal) public init?(_ args: [String], cwd: String? = nil, env: [String: String]? = nil) {
         guard let p = Sh.make(args, cwd: cwd, env: env) else { return nil }
@@ -511,21 +556,31 @@ public struct Rx: Sendable {
 
     @_spi(Internal) public func closeInput() { try? inPipe.fileHandleForWriting.close() }
 
-    /// SIGTERM to the process and all its descendants.
+    @_spi(Internal) public var isRunning: Bool { p.isRunning }
+
+    /// SIGTERM to the process and everything that it started (`Sh.killTree`).
     @_spi(Internal) public func terminate() {
-        if p.isRunning { Sh.killTree(pid, SIGTERM) }
+        guard p.isRunning else { return }
+        let all = Sh.killTree(pid, SIGTERM)
+        cond.withLock { asked = all }
     }
 
-    /// Wait for exit; kill the process and its descendants after `timeout`. Returns the exit code (-9 when killed).
+    /// Wait for exit; kill the process and what it started after `timeout`. Returns the exit code (-9 when killed). What `terminate`
+    /// asked to end gets a second more than the process: a tool that does not listen would work on after its CLI has ended.
     @_spi(Internal) public func wait(timeout: Double) -> Int32 {
         let end = Date().addingTimeInterval(timeout)
         while p.isRunning, Date() < end { usleep(50_000) }
-        if p.isRunning {
+        let late = p.isRunning
+        if late {
             Sh.killTree(pid)
             p.waitUntilExit()
-            return -9
         }
-        return p.terminationReason == .uncaughtSignal ? -p.terminationStatus : p.terminationStatus
+        let ending = cond.withLock { defer { asked = [] }; return asked }, grace = Date().addingTimeInterval(1)
+        // A program that started while the others were asked to end is in the group.
+        func left() -> [Int32] { ending.isEmpty ? [] : (ending + Sh.pids(PROC_PGRP_ONLY, pid)).filter { $0 != pid && kill($0, 0) == 0 } }
+        while !left().isEmpty, Date() < grace { usleep(20_000) }
+        for other in left() { Sh.killTree(other) }
+        return late ? -9 : p.terminationReason == .uncaughtSignal ? -p.terminationStatus : p.terminationStatus
     }
 }
 

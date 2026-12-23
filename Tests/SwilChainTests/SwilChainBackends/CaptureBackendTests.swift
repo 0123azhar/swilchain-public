@@ -168,6 +168,14 @@ final class CaptureBackendTests: XCTestCase {
         XCTAssertEqual([t.inputTokens, t.outputTokens], [9, 8])
         XCTAssertEqual(try XCTUnwrap(t.costUsd), 0.06, accuracy: 1e-12)
         XCTAssertEqual(a.events(.backendStarted).map(\.turn), [turn.id, turn.id])  // the backend's records belong to the turn
+        XCTAssertFalse(t.partial)
+        // An attempt that says nothing of its tokens is missing from the total, which must not look complete.
+        host.turns = [([#"{"type":"result","is_error":true,"result":"ECONNRESET"}"#], 0, ""), (Self.toolTurn, 0, "")]
+        let quiet = CaptureSession()
+        _ = try await quiet.run { try await agent.respond(AgentInput(text: "p", thread: "t")) }
+        let q = quiet.finalize(), known = q.cost(try q.single(.turnStarted).id)
+        XCTAssertEqual([known.inputTokens, known.outputTokens], [5, 7])
+        XCTAssertTrue(known.partial)
         // Unreported usage stays unavailable, not zero.
         struct Silent: AgentBackend {
             let name = "silent"

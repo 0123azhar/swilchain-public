@@ -501,7 +501,7 @@ extension CaptureArtifact {
     }
 
     /// Whether some work in these turns may have cost tokens that no event reports: a model call without a response, a backend run
-    /// without a total or, for a cost that counts `delegated` work, another agent that recorded nothing.
+    /// without a total, an attempt of one without counts or, for a cost that counts `delegated` work, another agent that recorded nothing.
     func missesUsage(in turns: Set<CaptureEventID>, delegated: Bool) -> Bool {
         let answered = Set(events(.modelResponded).compactMap { $0.link(.respondsTo)?.target })
         let metered = Set(events(.turnEnded).filter { $0.usage != nil }.compactMap { $0.link(.endOf)?.target })
@@ -511,6 +511,7 @@ extension CaptureArtifact {
             switch e.kind {
             case .modelRequested: return !answered.contains(e.id)
             case .opaqueBoundary: return !metered.contains(turn)
+            case .backendEnded: return e.usage?.inputTokens == nil || e.usage?.outputTokens == nil   // the run's total leaves the attempt out
             case .toolStarted: return delegated && e.delegates == true && !recorded.contains(e.id)
             default: return false
             }

@@ -39,6 +39,37 @@ final class ShTests: Base {
         XCTAssertEqual(Sh.run(["/bin/echo", String(repeating: "ö", count: 110_000)]).out.count, 110_001)
     }
 
+    // In some languages' encodings a shell reads the end of a letter and the quote after it as one letter: what followed ran as a command.
+    func testAnArgumentIsNeverACommandWhateverTheLocale() {
+        let marker = Files.join(tmp, "ran"), text = "ö あ'$(touch \(marker))あ'`touch \(marker)`"
+        for locale in ["en_US.UTF-8", "ja_JP.SJIS", "zh_CN.GBK", "zh_CN.GB18030", "zh_TW.Big5", "C"] {
+            let r = Sh.run(["/usr/bin/printf", "%s", text], env: ["PATH": "/usr/bin:/bin", "LC_ALL": locale])
+            XCTAssertEqual(Array(r.out.utf8), Array(text.utf8), locale)
+            XCTAssertFalse(Files.exists(marker), locale)
+        }
+    }
+
+    // macOS takes the library paths away from its own shell, which some arguments go through on their way to the program.
+    func testLibraryPathsReachTheProgramWhateverItsArguments() throws {
+        let program = Files.join(tmp, "env")
+        try FileManager.default.copyItem(atPath: "/usr/bin/env", toPath: program)
+        XCTAssertTrue(Sh.run(["/usr/bin/codesign", "-s", "-", "-f", program]).ok)              // no longer a part of the system, which gets no such path
+        for name in ["plain", "größe"] {
+            let r = Sh.run([program, "NAME=\(name)"], env: ["PATH": "/usr/bin:/bin", "DYLD_LIBRARY_PATH": "/my libs/it's"])
+            XCTAssertEqual(r.out.lines.filter { $0.hasPrefix("DYLD_") || $0.hasPrefix("NAME=") }.sorted(), ["DYLD_LIBRARY_PATH=/my libs/it's", "NAME=\(name)"], r.err)
+        }
+    }
+
+    // A zero byte ends an argument. Process raises an exception for one, and the whole app ended.
+    func testAnArgumentWithAZeroByteIsAnError() {
+        for argument in ["ab\0cd", "ö\0cd"] {
+            let r = Sh.run(["/bin/echo", argument])
+            XCTAssertEqual([r.out, r.err], ["", "/bin/echo: an argument holds a zero byte"])
+            XCTAssertEqual(r.code, 127)
+            XCTAssertNil(LineProc(["/bin/echo", argument]))
+        }
+    }
+
     func testLargeOutputOnBothPipesIsFullyDrained() {
         // 4 MB on each stream at once: a reader that waits for exit first would deadlock on a full pipe.
         let r = Sh.run(["/bin/sh", "-c", "head -c 4194304 /dev/zero | tr '\\0' a; head -c 4194304 /dev/zero | tr '\\0' b >&2"], timeout: 60)
@@ -137,6 +168,23 @@ final class ShTests: Base {
             let end = now() + 5                                    // reader threads close their ends as they finish
             while openFDs() - before >= 10, now() < end { usleep(50_000) }
             XCTAssertLessThan(openFDs() - before, 10, "\(name) leaked \(openFDs() - before) descriptors over 20 runs")
+        }
+    }
+
+    // What catches the signal and works on is killed after the wait: the program, what it started, or both. So is a program that nobody asked.
+    func testWhatDoesNotEndWhenAskedIsKilledAfterTheWait() throws {
+        let stay = "trap : TERM; echo $$; while :; do sleep 0.1; done"
+        for (name, script, ask, code) in [("both stay", "sh -c '\(stay)' & \(stay)", true, -9), ("what it started stays", "sh -c '\(stay)' & echo $$; wait", true, -SIGTERM),
+                                          ("nobody was asked", "sleep 30 & echo $!; echo $$; wait", false, -9)] {
+            let p = try XCTUnwrap(LineProc(["/bin/sh", "-c", script]), name)
+            var pids: [Int32] = []
+            for _ in 0..<2 { if case .line(let l) = p.next(timeout: 5), let pid = Int32(l) { pids.append(pid) } }
+            XCTAssertEqual(pids.count, 2, name)
+            if ask { p.terminate() }
+            XCTAssertEqual(p.wait(timeout: 0.3), code, name)
+            let end = now() + 5
+            while pids.contains(where: { kill($0, 0) == 0 }), now() < end { usleep(20_000) }
+            XCTAssertEqual(pids.filter { kill($0, 0) == 0 }, [], name)
         }
     }
 

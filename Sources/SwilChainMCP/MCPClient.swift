@@ -118,8 +118,7 @@ public actor MCPClient {
         stop()                             // release the dead server's stdin pipe before restarting
         let (exe, args, env) = try launch()
         let p = Process(), inPipe = Pipe(), outPipe = Pipe()
-        Sh.command(p, exe, args)
-        if let env = env { p.environment = ProcessInfo.processInfo.environment.merging(env) { $1 } }
+        Sh.command(p, exe, args, env: env.map { ProcessInfo.processInfo.environment.merging($0) { $1 } })
         p.standardInput = inPipe
         p.standardOutput = outPipe
         // A write to a server that has exited fails with EPIPE instead of raising SIGPIPE, which would end this process.
