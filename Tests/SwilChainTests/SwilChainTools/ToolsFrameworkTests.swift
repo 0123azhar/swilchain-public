@@ -88,7 +88,7 @@ final class ToolsFrameworkTests: Base {
         try Files.write(Files.join(tmp, ".git"), "gitdir: \(tmp)/gone\n")
         for (tool, args) in [("file_list", ["path": ""]), ("file_search", ["pattern": "hello"])] as [(String, JSON)] {
             let answer = try reg.invoke(tool, args)
-            XCTAssertTrue(answer.hasPrefix("FAIL: fatal: not a git repository"), answer)
+            XCTAssertTrue(answer.hasPrefix("FAIL: fatal: "), answer)                        // the rest is git's wording, which differs by version
         }
     }
 
