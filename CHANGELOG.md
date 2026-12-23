@@ -25,6 +25,7 @@ Tools and retrieval
   "app/i" and "app/d". It and `file_list` now read a glob the same way, from the workspace or from `path`, and a path that does not
   exist is a `FAIL`, not "no matches".
 - A document that a filter excludes when it is ingested again leaves the index. Its earlier text stayed and was found.
+- `WebDocumentLoader` loads a page of developer.apple.com whose address has a "#" or a "?" in it.
 
 ## 0.4.2
 

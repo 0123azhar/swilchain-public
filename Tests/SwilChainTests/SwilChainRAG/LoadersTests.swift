@@ -26,6 +26,16 @@ final class LoadersTests: Base {
         XCTAssertEqual(fetched.withLock { $0 }, ["https://docs.example.com/save", "https://developer.apple.com/tutorials/data/documentation/storekit.json"])
     }
 
+    // The part after "#" or "?" went into the address of the page's JSON, which then named no page.
+    func testAnApplePageIsFoundWithAnAnchorOrAQuery() throws {
+        let asked = Locked<[String]>([])
+        let loader = WebDocumentLoader(approvedDomains: { ["apple.com"] }) { url in asked.withValue { $0.append(url) }; return Data("{}".utf8) }
+        for tail in ["#Overview", "?language=objc", "/?language=objc#Overview", "/#Overview", ""] {
+            _ = try loader.load("https://developer.apple.com/documentation/swiftui/view" + tail)
+        }
+        XCTAssertEqual(Set(asked.v), ["https://developer.apple.com/tutorials/data/documentation/swiftui/view.json"])
+    }
+
     // Only the address passed in was checked against the approved domains. A redirect brought in a page from anywhere under the approved
     // address, `file://approved.domain/…` read a file on this Mac, and an error page was indexed as the document.
     func testOnlyAPageFromAnApprovedDomainIsLoaded() throws {

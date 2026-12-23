@@ -134,7 +134,7 @@ public struct WebDocumentLoader: Sendable {
     private func document(_ url: String) throws -> Page {
         try Self.check(URL(string: url), approvedDomains())
         var target = url
-        if let m = Rx("^https://developer\\.apple\\.com/documentation/(.+?)/?$").first(url) {
+        if let m = Rx("^https://developer\\.apple\\.com/documentation/([^?#]+?)/?(?:[?#].*)?$").first(url) {
             target = "https://developer.apple.com/tutorials/data/documentation/\(m[1]).json"
         }
         let raw = String(decoding: try fetch(target).prefix(Self.maxPage), as: UTF8.self)
