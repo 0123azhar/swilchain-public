@@ -47,6 +47,18 @@ private final class CompletionStub: URLProtocol {
                 #"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"2}"}}]},"finish_reason":"tool_calls"}]}"#,
                 "[DONE]"
             ]
+        case "null-counts":
+            frames = [
+                #"{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":1}}}"#,
+                #"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":null,"cache_read_input_tokens":null,"output_tokens":4}}"#,
+                #"{"type":"message_stop"}"#
+            ]
+        case "blank-ids":
+            frames = [
+                #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","function":{"name":"a","arguments":"{\"x\":"}}]}}]}"#,
+                #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"name":"","arguments":"2}"}}]},"finish_reason":"tool_calls"}]}"#,
+                "[DONE]"
+            ]
         case "structured":
             frames = [
                 #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\"ok\":true}"}}"#,
@@ -212,6 +224,20 @@ final class HTTPLLMTests: XCTestCase {
             XCTAssertNil(c.usage.costUsd)
             guard case .toolUse = c.stopReason else { return XCTFail("Expected tool use") }
         }
+    }
+
+    // Anthropic may say null for a count in the last frame that it gave in the first. The turn then cost no input at all.
+    func testANullCountLeavesTheOneBeforeIt() async throws {
+        let c = try await client("null-counts", api: .anthropic).complete(.init(messages: []))
+        XCTAssertEqual([c.usage.input, c.usage.cached, c.usage.output], [15, 5, 4])
+        XCTAssertEqual(c.usage.reported, .all)
+    }
+
+    // Some OpenAI-compatible servers send an empty id with the later pieces of a tool call. The call lost its id, and the turn failed.
+    func testABlankIdLeavesAToolCallItsOwn() async throws {
+        let c = try await client("blank-ids", keyed: true).complete(.init(messages: []))
+        XCTAssertEqual(c.message.toolCalls.map(\.id), ["one"])
+        XCTAssertEqual(c.message.toolCalls.map(\.arguments), [["x": 2]])
     }
 
     func testLargeCompletionOverLoopback() async throws {

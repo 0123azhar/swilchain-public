@@ -12,6 +12,8 @@ Agents
   none was handed on.
 - A `ClaudeCodeBackend` run that the CLI ended early (`error_max_turns`, `error_during_execution`) has failed. It counted as a run
   that answered with an empty text.
+- `HTTPLLM` keeps what a stream said before. A `null` in Anthropic's last usage report turned the input into zero tokens without
+  a cost, and an empty tool call id in a later piece, which some OpenAI-compatible servers send, failed the turn.
 
 Safety
 
