@@ -1,5 +1,18 @@
 # SwilChain changelog
 
+## 0.4.5
+
+Agents find their way in the code for a fraction of the tokens. In one long session on two Swift repositories, reading files to find
+a function was the largest single cost.
+
+### Added
+
+- `file_outline`, one of `AgentFiles.tools`: a file's declarations with their lines, a folder's files with their types, or with `symbol`
+  the source of that one declaration and its comment. It reads Swift, JavaScript, TypeScript, Python, GDScript and Markdown without
+  a compiler. On 210 Swift files it finds the same 5,875 declarations as the Swift compiler, and its outline is an eighth of
+  their size. A registry made of `AgentFiles.tools` now begins with this tool: a test that compares the whole list of names needs it too.
+- `AGENTS.md`, the way into this repository for an AI agent.
+
 ## 0.4.4
 
 Hangs, repeated work and lost output around the programs that SwilChain starts. Each fix has a test that fails on 0.4.3.

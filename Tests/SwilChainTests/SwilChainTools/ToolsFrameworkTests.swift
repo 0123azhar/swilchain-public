@@ -22,7 +22,7 @@ final class ToolsFrameworkTests: Base {
     func testFileToolsStayInsideTheWorkspaceAndAskBeforeWriting() throws {
         let ws = Workspace(root: tmp) { r in if !r.hasPrefix("docs/") { throw SwilError.value("\(r) is read-only") } }
         let reg = ToolRegistry(AgentFiles.tools(ws))
-        XCTAssertEqual(reg.names, ["file_read", "file_list", "file_search", "file_write", "file_edit"])
+        XCTAssertEqual(reg.names, ["file_outline", "file_read", "file_list", "file_search", "file_write", "file_edit"])
         XCTAssertTrue(try reg.invoke("file_write", ["path": "docs/a.md", "content": "one\ntwo"]).hasPrefix("OK: created docs/a.md"))
         XCTAssertEqual(try reg.invoke("file_read", ["path": "docs/a.md", "offset": .int(Int.min)]), "OK: docs/a.md lines 1-2 of 2\n1\tone\n2\ttwo")
         XCTAssertThrowsError(try reg.invoke("file_write", ["path": "a.swift", "content": "x"])) { XCTAssertEqual("\($0)", "a.swift is read-only") }
