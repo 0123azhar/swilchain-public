@@ -1,5 +1,32 @@
 # SwilChain changelog
 
+## 0.4.4
+
+Hangs, repeated work and lost output around the programs that SwilChain starts. Each fix has a test that fails on 0.4.3.
+
+### Fixed
+
+Agents
+
+- A `CodexBackend` turn that lost its connection and got it back is a success. Codex reports each lost connection as an error
+  and connects again by itself. The finished turn counted as failed, and `RetryingBackend` ran it once more, with its edits and
+  its tokens.
+- A `CodexBackend` error begins with what ended the turn. After several lost connections that part was cut off, so a usage limit
+  was not recognised as one.
+- A CLI backend's turn ends when the CLI does, 5 seconds later at most. When the CLI had left a program running in the
+  background, such as a server, the finished turn waited for its whole time and then failed with "timeout".
+
+Tools and retrieval
+
+- Commands no longer hang when 64 or more of them run at once from the shared thread pool. None of them went on, and their
+  timeouts did not end them either.
+- What a command wrote is kept when it leaves a program running that holds its output open. The result was empty after 5
+  seconds.
+- An MCP request ends at its timeout also when the server has stopped reading. A request over 64 KB waited for as long as that
+  server ran, and so did every other request to it. The server is then stopped, and the next request starts a new one.
+- A long line from a CLI or an MCP server takes time in proportion to its length. An answer of 5 MB, such as an image, took 3
+  seconds and one of 20 MB 46 seconds; they now take 0.05 and 0.2.
+
 ## 0.4.3
 
 More promises of the documentation that the code did not keep. Each fix has a test that fails on 0.4.2.
