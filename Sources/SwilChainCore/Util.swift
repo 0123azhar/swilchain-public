@@ -577,6 +577,18 @@ public struct Rx: Sendable {
         return all
     }
 
+    /// SIGTERM to a process and everything that it started, and SIGKILL to what still runs 5 seconds later. Returns at once.
+    @_spi(Internal) public static func end(_ p: Process) {
+        guard p.isRunning else { return }
+        let pid = p.processIdentifier, asked = killTree(pid, SIGTERM)
+        Thread.detachNewThread {
+            let until = now() + 5
+            func left() -> [Int32] { asked.filter { $0 == pid ? p.isRunning : kill($0, 0) == 0 } }
+            while !left().isEmpty, now() < until { usleep(50_000) }
+            for other in left() { killTree(other) }
+        }
+    }
+
     private static func ignores(_ pid: Int32, _ signal: Int32) -> Bool {
         var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride, name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         return sysctl(&name, 4, &info, &size, nil, 0) == 0 && size > 0 && info.kp_proc.p_sigignore & (1 << UInt32(signal - 1)) != 0
@@ -642,7 +654,7 @@ public struct Rx: Sendable {
             while true {
                 let d = err.availableData
                 if d.isEmpty { break }
-                guard let me = self else { break }
+                guard let me = self else { continue }          // read on, or what the program left would end at its next line
                 me.cond.lock()
                 me.errText = (me.errText + String(decoding: d, as: UTF8.self)).tail(4000)
                 me.cond.unlock()
@@ -679,6 +691,9 @@ public struct Rx: Sendable {
         }
         return .eof                                            // EOF stays queued
     }
+
+    /// How many lines have arrived that `next` has not returned.
+    @_spi(Internal) public var waiting: Int { cond.withLock { queue.count { $0 != nil } } }
 
     @_spi(Internal) public func write(_ text: String) { try? inPipe.fileHandleForWriting.write(contentsOf: Data(text.utf8)) }
 

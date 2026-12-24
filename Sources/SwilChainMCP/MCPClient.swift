@@ -148,7 +148,7 @@ public actor MCPClient {
 
     /// Ends the stdio server, so that the next request starts a new one.
     private func stop() {
-        if let p = proc, p.isRunning { p.terminate() }
+        if let p = proc { Sh.end(p) }
         try? input?.close()
         input = nil
         proc = nil

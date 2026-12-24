@@ -270,6 +270,32 @@ final class MCPClientTests: Base {
         XCTAssertFalse(Self.alive(server), "the server that hung is still running")
     }
 
+    // It got one SIGTERM. A server that handles the signal in the loop that hangs, or one behind a wrapper such as npx, ran on for good.
+    func testAServerThatDoesNotListenToSIGTERMIsStoppedWithItsWrapper() async throws {
+        let peer = """
+        import json, os, signal, sys, time
+        signal.signal(signal.SIGTERM, lambda *a: None)
+        for line in sys.stdin:
+            m = json.loads(line)
+            if 'id' in m: print(json.dumps({'id': m['id'], 'result': os.getpid()}), flush=True)
+            if m['method'] == 'hang':
+                while True: time.sleep(1)
+        """
+        let file = NSTemporaryDirectory() + "peer-\(UUID().uuidString).py"
+        try peer.write(toFile: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        let client = MCPClient("local", client: "test") { ("/bin/sh", ["-c", "/usr/bin/python3 -u '\(file)'; true"], nil) }
+        let server = Int32(try await client.request("hang", timeout: 10).int), start = now()
+        defer { kill(server, SIGKILL) }
+        do {
+            _ = try await client.request("write", ["text": J(String(repeating: "x", count: 300_000))], timeout: 1)
+            XCTFail("a server that reads nothing answered")
+        } catch { XCTAssertEqual("\(error)", "local did not answer write within 1s") }
+        XCTAssertLessThan(now() - start, 5, "the caller waited for the server to end")
+        while Self.alive(server), now() < start + 20 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(Self.alive(server), "the server that hung is still running")
+    }
+
     // Everything that had arrived of a line was searched again with each piece of it: an answer of 5 MB took 3 s, one of 20 MB 46 s.
     func testALongAnswerTakesTimeInProportion() async throws {
         let peer = """

@@ -547,6 +547,24 @@ final class CLIBackendTranscriptTests: Base {
         XCTAssertLessThan(now() - start, 20)
     }
 
+    // The same with a program that keeps printing, and with a CLI that ends just before its time does: both had failed with "timeout".
+    // The program goes on afterwards. It had been ended by its next line to a pipe that nobody read any more.
+    func testAFinishedTurnHoldsWhenTheProgramItLeftPrintsOnAndItsTimeRunsOut() throws {
+        try Files.write(Files.join(tmp, "out.jsonl"), jsonl([["type": "result", "is_error": false, "result": "done", "session_id": "S",
+                                                              "usage": ["input_tokens": 2, "output_tokens": 1]]]).joined() + "\n")
+        let bin = try fakeCLI("claude", "cat \"$d/out.jsonl\"; (while :; do echo tick; echo tock >&2; sleep 0.3; done) & echo $! > \"$d/left\"; sleep 1")
+        var spec = RunSpec(prompt: "p", cwd: tmp)
+        spec.timeoutS = 4
+        let start = now(), r = try ClaudeCodeBackend(name: "claude", host: ProcessHost(bin: bin)).run(spec, onSession: nil)
+        let left = try XCTUnwrap(Int32(Files.read(Files.join(tmp, "left"))?.trimmed ?? ""))
+        defer { kill(left, SIGKILL) }
+        XCTAssertTrue(r.ok, r.error)
+        XCTAssertEqual(r.text, "done")
+        XCTAssertLessThan(now() - start, 15)
+        usleep(1_500_000)
+        XCTAssertEqual(kill(left, 0), 0, "the program that the CLI left has ended")
+    }
+
     func testCLIStreamReportsLaunchFailureExitCodeStderrAndStopsOnAThrowingHandler() throws {
         let none = try CLIStream.run(["/nonexistent/cli"], stdin: "", cwd: tmp, timeoutS: 5, env: [:], activity: nil, isCancelled: { false }) { _ in }
         XCTAssertEqual(none.code, 127)

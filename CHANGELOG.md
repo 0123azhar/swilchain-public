@@ -14,7 +14,8 @@ Agents
 - A `CodexBackend` error begins with what ended the turn. After several lost connections that part was cut off, so a usage limit
   was not recognised as one.
 - A CLI backend's turn ends when the CLI does, 5 seconds later at most. When the CLI had left a program running in the
-  background, such as a server, the finished turn waited for its whole time and then failed with "timeout".
+  background, such as a server, the finished turn waited for its whole time and then failed with "timeout". The program runs on:
+  one that wrote to its errors was ended once nobody read them any more.
 
 Tools and retrieval
 
@@ -24,6 +25,8 @@ Tools and retrieval
   seconds.
 - An MCP request ends at its timeout also when the server has stopped reading. A request over 64 KB waited for as long as that
   server ran, and so did every other request to it. The server is then stopped, and the next request starts a new one.
+- A stopped MCP server ends within 5 seconds, together with what it started. One that did not listen to SIGTERM, or that ran
+  behind a wrapper such as `npx`, ran on.
 - A long line from a CLI or an MCP server takes time in proportion to its length. An answer of 5 MB, such as an image, took 3
   seconds and one of 20 MB 46 seconds; they now take 0.05 and 0.2.
 
