@@ -95,7 +95,7 @@ public enum AgentFiles: Sendable {
         if isRepo(root) {
             let r = Sh.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z", "--", rel])
             if !r.ok { return ([], "FAIL: \(r.err.trimmed.cut(300))") }
-            files = r.out.components(separatedBy: "\0").filter { !$0.isEmpty }
+            files = Array(Set(r.out.components(separatedBy: "\0"))).filter { !$0.isEmpty }      // git names a file with a merge conflict three times
         } else if !Files.isDir(base) {
             files = [rel]
         } else {

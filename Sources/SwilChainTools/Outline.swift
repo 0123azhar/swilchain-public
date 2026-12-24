@@ -42,19 +42,29 @@ struct Outline {
         var blank = Blanked(bytes, language)
         blank.run()
         code = Self.split(blank.out)
-        depth = [0]
         inString = blank.inString
-        var d = 0
-        for b in blank.out {
-            switch b {
-            case UInt8(ascii: "{"), UInt8(ascii: "("), UInt8(ascii: "["): d += 1
-            case UInt8(ascii: "}"), UInt8(ascii: ")"), UInt8(ascii: "]"): d -= 1
-            case 10: depth.append(d)
-            default: break
+        var d = 0, branches: [Int] = []
+        for s in code {
+            depth.append(d)
+            switch language == .swift ? Self.directive(s) : "" {               // each branch of #if starts where the #if stood
+            case "#if": branches.append(d)
+            case "#else", "#elseif": d = branches.last ?? d
+            case "#endif": _ = branches.popLast()
+            default: d += Self.opened(s)
             }
         }
         depth.append(d)
         find()
+    }
+
+    /// How many more brackets a line opens than it closes.
+    private static func opened(_ s: String) -> Int {
+        s.utf8.reduce(0) { "{([".utf8.contains($1) ? $0 + 1 : "})]".utf8.contains($1) ? $0 - 1 : $0 }
+    }
+
+    private static func directive(_ s: String) -> String {
+        let t = s.trimmed
+        return t.hasPrefix("#") ? String(t.prefix { !$0.isWhitespace && $0 != "(" }) : ""
     }
 
     private static func split(_ bytes: [UInt8]) -> [String] {
@@ -66,25 +76,67 @@ struct Outline {
     // MARK: Declarations
 
     private static let name = #"\s+\(?`?([^\s\w(`]+|[^\s(:<{=,;?!`]+)"#
-    private static let swift = Rx(#"^\s*(?:(?:@[\w.]+(?:\([^)]*\))?|(?:public|private|fileprivate|internal|open|package|static|final|override|mutating|nonmutating|nonisolated|isolated|lazy|weak|unowned|indirect|convenience|required|dynamic|infix|prefix|postfix|consuming|borrowing|distributed|class(?=\s+(?:func|var|let|subscript|override|final|private|public)\b))(?:\((?:set|unsafe|safe)\))?)\s+)*(?:(init|deinit|subscript)\b|(actor|class|struct|enum|extension|protocol|func|var|let|typealias|associatedtype|macro|precedencegroup|operator)\#(name))"#)
-    private static let js = Rx(#"^\s*(?:(?:export|default|declare|abstract|async)\s+)*(class|interface|enum|namespace|type|function|const|let|var)\b\s*\*?\s*([\w$]+)"#)
-    private static let method = Rx(#"^\s*(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*\*?\s*(#?[\w$]+)\s*(?:<[^>]*>)?\("#)
+    private static let swift = Rx(#"^(?:(init|deinit|subscript)\b|(actor|class|struct|enum|extension|protocol|func|var|let|typealias|associatedtype|macro|precedencegroup|operator)\#(name))"#)
+    private static let js = Rx(#"^(?:(class|interface|enum|namespace|module|type|function|const|let|var)\b\s*\*?\s*([\w$.]+|"+)|(global)\s*\{)"#)
+    private static let member = Rx(#"^\*?\s*(#?[\w$]+)\s*[?!]?\s*(.?)"#)
     private static let python = Rx(#"^\s*(?:async\s+)?(class|def)\s+(\w+)"#), pythonValue = Rx(#"^(\w+)\s*(?::[^=]*)?=(?!=)"#)
     private static let gdscript = Rx(#"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:static\s+)?(class_name|class|func|signal|enum|var|const)\s+(\w+)"#)
-    private static let containers: Set<String> = ["actor", "class", "struct", "enum", "extension", "protocol", "namespace"]
-    private static let values: Set<String> = ["var", "let", "const"]
+    private static let containers: Set<String> = ["actor", "class", "struct", "enum", "extension", "protocol", "namespace", "module", "global"]
+    private static let values: Set<String> = ["var", "let", "const", "field"]
     private static let more = Rx(#",\s*`?(\w+)`?\s*[:=](?!=)"#)
-    private static let noise = Rx(#"^(?:(?:@[\w.]+(?:\([^)]*\))?|public|internal|open|package|final|export|default|declare)\s+)+"#)
+    /// Words that can stand before a declaration. A heading leaves out those that say who may use it.
+    private static let visible: Set<String> = ["public", "internal", "open", "package", "final", "export", "default", "declare"]
+    private static let modifiers: [Language: Set<String>] = [
+        .swift: visible.subtracting(["export", "default", "declare"]).union(["private", "fileprivate", "static", "class", "override", "mutating", "nonmutating", "nonisolated", "isolated", "lazy",
+            "weak", "unowned", "indirect", "convenience", "required", "dynamic", "infix", "prefix", "postfix", "consuming", "borrowing", "distributed"]),
+        .js: ["export", "default", "declare", "public", "private", "protected", "static", "readonly", "override", "abstract", "async", "get", "set", "accessor", "const"],
+    ]
+
+    /// Skips the attributes and modifiers at the start of a line. `at` is the byte where the declaration itself begins, `kept` what a heading shows
+    /// of them. A word is a modifier only when another one follows it: `class func a()`, but `class A` and a method called `get()`.
+    private func start(_ s: String) -> (at: Int, kept: [String]) {
+        let t = Array(s.utf8), words = Self.modifiers[language] ?? []
+        var k = 0, kept: [String] = []
+        func word(_ from: Int) -> Int { var e = from; while e < t.count, t[e] == 95 || t[e] == 36 || t[e] == 46 || t[e] >= 128 || isalnum(Int32(t[e])) != 0 { e += 1 }; return e }
+        func brackets(_ from: Int) -> Int {
+            guard from < t.count, t[from] == UInt8(ascii: "(") else { return from }
+            var e = from, d = 0
+            repeat { if t[e] == UInt8(ascii: "(") { d += 1 } else if t[e] == UInt8(ascii: ")") { d -= 1 }; e += 1 } while d > 0 && e < t.count
+            return e
+        }
+        while true {
+            while k < t.count, t[k] == 32 || t[k] == 9 { k += 1 }
+            guard k < t.count else { return (k, kept) }
+            if t[k] == UInt8(ascii: "@") { k = brackets(word(k + 1)); continue }
+            let e = word(k), w = String(decoding: t[k..<e], as: UTF8.self)
+            guard words.contains(w) else { return (k, kept) }
+            var next = language == .swift ? brackets(e) : e
+            let end = next
+            while next < t.count, t[next] == 32 || t[next] == 9 { next += 1 }
+            let following = String(decoding: t[next..<word(next)], as: UTF8.self), sign = next < t.count ? t[next] : 0
+            guard next > e, !following.isEmpty || sign == UInt8(ascii: "@") || language == .js && "#*[".utf8.contains(sign) else { return (k, kept) }
+            if w == "class", !["func", "var", "let", "subscript"].contains(following), !words.contains(following) { return (k, kept) }
+            if w == "const", following != "enum" { return (k, kept) }
+            if !Self.visible.contains(w) { kept.append(String(decoding: t[k..<end], as: UTF8.self)) }
+            k = end
+        }
+    }
 
     private var indented: Bool { language == .python || language == .gdscript }
 
-    private func declaration(_ l: Int, in kind: String) -> (kind: String, name: String)? {
-        let s = code[l]
+    private func declaration(_ l: Int, _ at: Int, in kind: String) -> (kind: String, name: String)? {
+        let s = String(decoding: code[l].utf8.dropFirst(at), as: UTF8.self)
         switch language {
         case .swift: return Self.swift.first(s).map { $0[1].isEmpty ? ($0[2], $0[3]) : ($0[1], $0[1]) }
         case .js:
-            if let m = Self.js.first(s) { return (m[1], m[2]) }
-            return kind == "class" ? Self.method.first(s).map { ("function", $0[1]) } : nil
+            if let m = Self.js.first(s) {
+                if m[1].isEmpty { return (m[3], m[3]) }
+                guard m[2].hasPrefix("\"") else { return (m[1], m[2]) }                  // module "x"
+                return (m[1], lines[l].components(separatedBy: CharacterSet(charactersIn: "\"'")).dropFirst().first ?? "")
+            }
+            guard kind == "class", let m = Self.member.first(s) else { return nil }
+            if m[2] == "<" || m[2] == "(" { return ("function", m[1]) }
+            return ["", "=", ":", ";"].contains(m[2]) ? ("field", m[1]) : nil
         case .python: return Self.python.first(s).map { ($0[1], $0[2]) } ?? (kind.isEmpty ? Self.pythonValue.first(s).map { ("var", $0[1]) } : nil)
         case .gdscript: return Self.gdscript.first(s).map { ($0[1], $0[2]) }
         case .markdown: return nil
@@ -95,12 +147,12 @@ struct Outline {
         var open: [(item: Item, depth: Int)] = [], l = 0        // the types around line l
         while l < code.count {
             while let t = open.last, t.item.lines.upperBound < l + 1 { open.removeLast() }
-            let around = open.last
+            let around = open.last, (at, kept) = indented ? (0, []) : start(code[l])
             guard !blank(l), l == 0 || !inString[l - 1], depth[l] == (indented ? 0 : around.map { $0.depth + 1 } ?? 0),
-                  let d = declaration(l, in: around?.item.kind ?? "") else { l += 1; continue }
+                  let d = declaration(l, at, in: around?.item.kind ?? "") else { l += 1; continue }
             let end = indented ? endByIndent(l) : endByBrackets(l), value = Self.values.contains(d.kind)
-            let names = [d.name] + (value && !indented ? alsoNamed(l...end) : [])
-            let item = Item(kind: d.kind, names: names, owner: around?.item.paths.first ?? "", depth: open.count, lines: l + 1...end + 1, head: head(l...end, value: value))
+            let names = [d.name] + (value && !indented && d.kind != "field" ? alsoNamed(l...end) : [])
+            let item = Item(kind: d.kind, names: names, owner: around?.item.paths.first ?? "", depth: open.count, lines: l + 1...end + 1, head: head(l...end, value: value, at, kept))
             items.append(item)
             if Self.containers.contains(d.kind), open.count < Self.maxNesting { open.append((item, depth[l])); l += 1 } else { l = end + 1 }
         }
@@ -110,14 +162,17 @@ struct Outline {
 
     /// The first line after which every bracket is closed again and nothing goes on: neither this line nor the next one says so.
     private func endByBrackets(_ start: Int) -> Int {
+        let swift = language == .swift
         var tail = ""
         for l in start..<code.count {
+            if swift, l > start, depth[l + 1] <= depth[start], ["#else", "#elseif", "#endif"].contains(Self.directive(code[l])) { return l - 1 }
             if !blank(l) { tail = code[l].trimmed }
             if inString[l] || depth[l + 1] > depth[start] { continue }
             if depth[l + 1] < depth[start] { return l }
-            if ["=", ",", "->", "+", "&&", "||", ":", "=>"].contains(where: tail.hasSuffix) { continue }
+            if (["=", ",", "->", "+", "&&", "||", ":", "=>"] + (swift ? [] : ["|", "&"])).contains(where: tail.hasSuffix) { continue }
             let next = code[(l + 1)...].prefix(8).first { !$0.allSatisfy(\.isWhitespace) }?.trimmed ?? ""
-            if ["{", ".", ",", "->", "=", "?", ":", "+", "&&", "||", "where ", "throws", "async ", "rethrows"].contains(where: next.hasPrefix) { continue }
+            let goesOn = ["{", ".", ",", "=", "?", ":", "+", "&&", "||"] + (swift ? ["->", "where ", "throws", "async ", "rethrows"] : ["|", "&"])
+            if goesOn.contains(where: next.hasPrefix) { continue }
             return l
         }
         return code.count - 1
@@ -145,11 +200,11 @@ struct Outline {
     }
 
     /// The declaration as it is written, without its body, on one line. Of a value only the first line.
-    private func head(_ r: ClosedRange<Int>, value: Bool) -> String {
-        var parts: [String] = [], d = 0
+    private func head(_ r: ClosedRange<Int>, value: Bool, _ at: Int, _ kept: [String]) -> String {
+        var parts = kept, d = 0
         scan: for l in r.prefix(value ? 1 : 20) {
-            let own = Array(lines[l].utf8)
-            for (k, b) in code[l].utf8.enumerated() {
+            let from = l == r.lowerBound ? at : 0, own = Array(lines[l].utf8.dropFirst(from)), code = String(decoding: code[l].utf8.dropFirst(from), as: UTF8.self)
+            for (k, b) in code.utf8.enumerated() {
                 switch b {
                 case UInt8(ascii: "{") where d == 0 && !indented:
                     parts.append(String(decoding: own.prefix(k), as: UTF8.self).trimmed)
@@ -159,21 +214,28 @@ struct Outline {
                 default: break
                 }
             }
-            let end = code[l].utf8.lastIndex { $0 != 32 && $0 != 9 }.map { code[l].utf8.distance(from: code[l].utf8.startIndex, to: $0) + 1 } ?? 0
+            let end = code.utf8.lastIndex { $0 != 32 && $0 != 9 }.map { code.utf8.distance(from: code.utf8.startIndex, to: $0) + 1 } ?? 0
             parts.append(String(decoding: own.prefix(end), as: UTF8.self).trimmed)         // without a comment behind it
             if indented, d == 0 { break }
         }
         let s = parts.joined(separator: " ").replacingOccurrences(of: "( ", with: "(").trimmed
-        return AgentFiles.line(indented ? s : Self.noise.sub(s, ""), 160)
+        return AgentFiles.line(s, 160)
     }
 
-    private static let heading = Rx(#"^(#{1,6})\s+(.*?)\s*#*$"#)
     private static func headings(_ lines: [String]) -> [Item] {
-        var found: [(level: Int, line: Int, title: String)] = [], fence = ""
+        var found: [(level: Int, line: Int, title: String)] = [], fence = (mark: Character(" "), count: 0)
         for (l, s) in lines.enumerated() {
-            let t = s.trimmed
-            if let f = ["```", "~~~"].first(where: t.hasPrefix) { fence = fence.isEmpty ? f : fence == f ? "" : fence; continue }
-            if fence.isEmpty, let m = heading.first(s) { found.append((m[1].count, l + 1, m[2])) }
+            let t = s.trimmed, mark = t.first ?? " ", run = t.prefix { $0 == mark }.count, rest = t.dropFirst(run)
+            if fence.count > 0 {                                               // a block ends with a bare fence that is no shorter
+                if mark == fence.mark, run >= fence.count, rest.isEmpty { fence.count = 0 }
+            } else if run >= 3, mark == "~" || mark == "`" && !rest.contains("`") {
+                fence = (mark, run)
+            } else if s.first == "#", run <= 6, rest.isEmpty || rest.first == " " || rest.first == "\t" {
+                var title = String(rest).trimmed
+                let closing = title.reversed().prefix { $0 == "#" }.count
+                if closing > 0, title.count == closing || title.dropLast(closing).last?.isWhitespace == true { title = String(title.dropLast(closing)).trimmed }
+                found.append((run, l + 1, title))
+            }
         }
         return found.enumerated().map { k, h in
             let next = found[(k + 1)...].first { $0.level <= h.level }?.line ?? lines.count + 1
@@ -185,14 +247,15 @@ struct Outline {
 
     func rows(_ some: [Item]? = nil) -> [String] { (some ?? items).map { String(repeating: "  ", count: $0.depth) + "\($0.place) \($0.head)" } }
 
-    /// The declarations with this name: as written, else in any case. "Shop.sell", "sell" and "sell()" are the same one.
-    func named(_ symbol: String) -> [Item] {
+    /// The declarations with this name, and whether it is written like this; if none is, those with other capitals. "Shop.sell", "sell" and
+    /// "sell()" are the same one.
+    func named(_ symbol: String) -> (items: [Item], exact: Bool) {
         let s = language == .markdown ? symbol.trimmed : Self.plain(symbol)
         func hits(_ same: (String, String) -> Bool) -> [Item] {
             items.filter { i in i.names.contains { same($0, s) } || i.paths.contains { p in same(p, s) || same(String(p.suffix(s.count + 1)), "." + s) } }
         }
         let exact = hits(==)
-        return exact.isEmpty ? hits { $0.caseInsensitiveCompare($1) == .orderedSame } : exact
+        return exact.isEmpty ? (hits { $0.caseInsensitiveCompare($1) == .orderedSame }, false) : (exact, true)
     }
 
     static func plain(_ symbol: String) -> String {
@@ -215,6 +278,8 @@ private struct Blanked {
     private let t: [UInt8], language: Outline.Language
     private(set) var out: [UInt8], inString: [Bool]
     private var i = 0
+    /// For a quote or a slash: up to where none closes on this line, so that no line is read again for each of them.
+    private var unclosed: [UInt8: Int] = [:]
 
     init(_ bytes: [UInt8], _ language: Outline.Language) {
         t = bytes
@@ -229,7 +294,7 @@ private struct Blanked {
     }
 
     mutating func run() {
-        var line = 0, last: UInt8 = 0                    // the last byte of code, to tell a division from a regular expression
+        var line = 0, last = -1                          // where the last byte of code is, to tell a division from a regular expression
         let hash = language == .python || language == .gdscript
         while i < t.count {
             let start = i, b = t[i]
@@ -243,13 +308,13 @@ private struct Blanked {
                 } while open > 0 && i < t.count
                 blank(start, min(i, t.count))
                 for k in start..<min(i, t.count) where t[k] == 10 { line += 1 }
-            } else if let end = string(i, 0) ?? (language == .js ? expression(i, last) : nil) {
+            } else if let end = string(i, 0) ?? expression(i, last) {
                 i = min(end, t.count)
-                last = UInt8(ascii: "\"")
-                blank(start, i, last)
+                last = i - 1
+                blank(start, i, UInt8(ascii: "\""))
                 for k in start..<i where t[k] == 10 { if k < i - 1 { inString[line] = true }; line += 1 }
             } else {
-                if b == 10 { line += 1 } else if b != 32, b != 9 { last = b }
+                if b == 10 { line += 1 } else if b != 32, b != 9, b != 13 { last = i }
                 i += 1
             }
         }
@@ -257,32 +322,44 @@ private struct Blanked {
 
     private mutating func blank(_ a: Int, _ b: Int, _ with: UInt8 = 32) { for k in a..<b where t[k] != 10 { out[k] = with } }
 
-    /// Where the string that starts at `s` ends, nil if none does. One that is not closed ends with its line.
-    private func string(_ s: Int, _ nesting: Int) -> Int? {
+    /// Where the string that starts at `s` ends, nil if none does. A quote without a second one on its line is no string: it can be an apostrophe
+    /// in the text of a page.
+    private mutating func string(_ s: Int, _ nesting: Int) -> Int? {
         var k = s, hashes = 0
-        if language == .swift { while at(k) == UInt8(ascii: "#") { hashes += 1; k += 1 } }
+        if language == .swift, at(s) == UInt8(ascii: "#") {
+            if s > 0, t[s - 1] == UInt8(ascii: "#") { return nil }               // seen at the first one
+            while at(k) == UInt8(ascii: "#") { hashes += 1; k += 1 }
+        }
         let quote = at(k), tick = quote == UInt8(ascii: "`")
         guard quote == UInt8(ascii: "\"") || language != .swift && quote == UInt8(ascii: "'") || language == .js && tick else { return nil }
-        let long = language != .js && at(k + 1) == quote && at(k + 2) == quote
+        if k < (unclosed[quote] ?? 0) { return nil }
+        var long = language != .js && at(k + 1) == quote && at(k + 2) == quote
+        if long, language == .swift {                                         // three quotes begin a long string at the end of a line only: #"""# is one quote
+            var e = k + 3
+            while at(e) == 32 || at(e) == 9 || at(e) == 13 { e += 1 }
+            long = e >= t.count || t[e] == 10
+        }
         func closes(_ k: Int) -> Bool { at(k) == quote && (!long || at(k + 1) == quote && at(k + 2) == quote) && (0..<hashes).allSatisfy { at(k + (long ? 3 : 1) + $0) == UInt8(ascii: "#") } }
         k += long ? 3 : 1
         while k < t.count {
             if closes(k) { return k + (long ? 3 : 1) + hashes }
-            if t[k] == 10, !long, !tick { return k }
+            if t[k] == 10, !long, !tick { break }
             let escape = t[k] == UInt8(ascii: "\\") && (0..<hashes).allSatisfy { at(k + 1 + $0) == UInt8(ascii: "#") }
             if nesting < 32, language == .swift, escape, at(k + 1 + hashes) == UInt8(ascii: "(") {
                 k = inserted(k + 2 + hashes, UInt8(ascii: "("), UInt8(ascii: ")"), nesting + 1)
             } else if nesting < 32, tick, t[k] == UInt8(ascii: "$"), at(k + 1) == UInt8(ascii: "{") {
                 k = inserted(k + 2, UInt8(ascii: "{"), UInt8(ascii: "}"), nesting + 1)
             } else {
-                k += escape ? 2 + hashes : 1
+                k += escape && at(k + 1 + hashes) != 10 ? 2 + hashes : 1
             }
         }
-        return t.count
+        if long || tick { return t.count }
+        unclosed[quote] = k
+        return nil
     }
 
     /// The end of the code in a string, `\(…)` or `${…}`, that starts at `s`.
-    private func inserted(_ s: Int, _ open: UInt8, _ close: UInt8, _ nesting: Int) -> Int {
+    private mutating func inserted(_ s: Int, _ open: UInt8, _ close: UInt8, _ nesting: Int) -> Int {
         var k = s, d = 1
         while k < t.count {
             if let e = string(k, nesting) { k = max(e, k + 1); continue }
@@ -292,13 +369,21 @@ private struct Blanked {
         return k
     }
 
-    /// A JavaScript regular expression: a slash where no value came before, up to the next one on the line.
-    private func expression(_ s: Int, _ last: UInt8) -> Int? {
-        guard t[s] == UInt8(ascii: "/"), last == 0 || "(,=:[!&|?{};+-*%<>~^".utf8.contains(last) else { return nil }
+    private static let before: Set<String> = ["return", "typeof", "case", "in", "of", "do", "else", "void", "delete", "throw", "new", "yield", "await", "try"]
+
+    /// A regular expression: a slash where a value is due, up to the next one on its line. `last` is where the code before it ends.
+    private mutating func expression(_ s: Int, _ last: Int) -> Int? {
+        guard language == .js || language == .swift, t[s] == UInt8(ascii: "/"), s >= unclosed[t[s]] ?? 0, at(s + 1) != UInt8(ascii: ">") else { return nil }
+        if language == .swift, [32, 9, 10, UInt8(ascii: ")")].contains(at(s + 1)) { return nil }          // the operator
+        if last >= 0, !"(,=:[!&|?{;+-*%~^".utf8.contains(t[last]) {
+            var w = last
+            while w >= 0, isalpha(Int32(t[w])) != 0 { w -= 1 }
+            guard w < last, w < 0 || t[w] != UInt8(ascii: "."), Self.before.contains(String(decoding: t[(w + 1)...last], as: UTF8.self)) else { return nil }
+        }
         var k = s + 1, set = false
         while k < t.count, t[k] != 10 {
             switch t[k] {
-            case UInt8(ascii: "\\"): k += 1
+            case UInt8(ascii: "\\"): if at(k + 1) != 10 { k += 1 }
             case UInt8(ascii: "["): set = true
             case UInt8(ascii: "]"): set = false
             case UInt8(ascii: "/") where !set: return k + 1
@@ -306,6 +391,7 @@ private struct Blanked {
             }
             k += 1
         }
+        unclosed[t[s]] = k
         return nil
     }
 }
@@ -326,7 +412,7 @@ extension AgentFiles {
             let what = language == .markdown ? "heading" : "declaration"
             return "OK: \(rel): \(o.items.count) \(what)\(o.items.count == 1 ? "" : "s") in \(o.lines.count) lines" + few(o.rows())
         }
-        let hits = o.named(symbol)
+        let hits = o.named(symbol).items
         guard hits.isEmpty else { return "OK: " + (hits.count > 1 ? "\(hits.count) declarations\n" : "") + shown(hits.map { (rel, o, $0) }) }
         return missing(symbol, rel, o.items)
     }
@@ -366,21 +452,31 @@ extension AgentFiles {
     private static func folder(_ root: String, _ rel: String, _ symbol: String) throws -> String {
         let (all, fail) = files(root, rel)
         if let fail { return fail }
-        let code = all.filter { ![nil, .markdown].contains(Outline.language($0)) }.sorted(), parts = Outline.plain(symbol).components(separatedBy: "."), word = parts.last ?? ""
-        var hits: [(String, Outline, Outline.Item)] = [], rows: [String] = [], near: [Outline.Item] = []
+        let code = all.filter { ![nil, .markdown].contains(Outline.language($0)) }.sorted(), parts = Outline.plain(symbol).components(separatedBy: ".")
+        var hits: [(rel: String, o: Outline, i: Outline.Item)] = [], like = hits, rows: [String] = [], near: [Outline.Item] = [], unread: [String] = []
+        let home = Files.resolve(root) + "/"
         for f in code {
-            guard let t = try? text(Files.join(root, f), f), symbol.isEmpty || parts.contains(where: { t.range(of: $0, options: .caseInsensitive) != nil }), let l = Outline.language(f) else { continue }
+            let real = Files.resolve(Files.join(root, f))
+            guard real.hasPrefix(home), !Workspace.isGit(String(real.dropFirst(home.count))) else { continue }        // a link can lead anywhere
+            guard let t = try? text(real, f) else { unread.append(f); continue }
+            guard symbol.isEmpty || parts.contains(where: { t.range(of: $0, options: .caseInsensitive) != nil }), let l = Outline.language(f) else { continue }
             let o = Outline(t, l)
-            if !symbol.isEmpty { hits += o.named(symbol).map { (f, o, $0) }; near += o.items; continue }
+            if !symbol.isEmpty {
+                let found = o.named(symbol)
+                if found.exact { hits += found.items.map { (f, o, $0) } } else { like += found.items.map { (f, o, $0) } }
+                near += o.items
+                continue
+            }
             let top = o.items.filter { $0.depth == 0 }.map { "\($0.kind) \($0.names[0])" }
             if !top.isEmpty { rows.append(line("\(f) (\(o.lines.count) lines): " + top.joined(separator: ", "), 240)) }
         }
+        let note = unread.isEmpty ? "" : "\nnot read (too large or not UTF-8): " + unread.prefix(10).joined(separator: ", ") + (unread.count > 10 ? " and \(unread.count - 10) more" : "")
         if symbol.isEmpty {
-            return "OK: \(rows.count) files with declarations" + (rows.count > maxRows ? "; the first \(maxRows), narrow with path" : "") + rows.prefix(maxRows).map { "\n" + $0 }.joined()
+            return "OK: \(rows.count) file\(rows.count == 1 ? "" : "s") with declarations" + (rows.count > maxRows ? "; the first \(maxRows), narrow with path" : "")
+                + rows.prefix(maxRows).map { "\n" + $0 }.joined() + note
         }
-        let exact = hits.filter { h in h.2.names.contains(word) }
-        if !exact.isEmpty { hits = exact }                          // "Size" is the type, not every size
-        guard !hits.isEmpty else { return missing(symbol, rel == "." ? "this folder" : rel, near) }
-        return "OK: \(hits.count) declaration\(hits.count == 1 ? "" : "s")\n" + shown(hits)
+        if hits.isEmpty { hits = like }                                       // "Size" is the type, not every size
+        guard !hits.isEmpty else { return missing(symbol, rel == "." ? "this folder" : rel, near) + note }
+        return "OK: \(hits.count) declaration\(hits.count == 1 ? "" : "s")\n" + shown(hits) + note
     }
 }

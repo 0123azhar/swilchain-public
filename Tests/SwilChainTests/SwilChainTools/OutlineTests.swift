@@ -123,8 +123,118 @@ final class OutlineTests: Base {
           }
         }
         interface P { a: string }
-        """), ["OK: x.ts: 5 declarations in 11 lines", "1 const quote = /[\"{]/, b = `a ${c(`}`)} {`;", "2-4 async function run(a: string)", "5-10 class Box<T> extends Base",
-               "  7-9 async open(a: { b: number }): Promise<void>", "11 interface P"])
+        """), ["OK: x.ts: 6 declarations in 11 lines", "1 const quote = /[\"{]/, b = `a ${c(`}`)} {`;", "2-4 async function run(a: string)", "5-10 class Box<T> extends Base",
+               "  6 static #n = 1;", "  7-9 async open(a: { b: number }): Promise<void>", "11 interface P"])
+    }
+
+    /// The rows of an outline without its first line.
+    private func rows(_ name: String, _ text: String) throws -> [String] { Array(try outline(name, text).dropFirst()) }
+
+    func testSwiftThatIsHardToRead() throws {
+        XCTAssertEqual(try rows("If.swift", """
+        struct A {
+        #if os(iOS)
+            var body: Int {
+        #else
+            var body: String {
+        #endif
+                1
+            }
+            func after() {}
+        }
+        struct B {}
+        """), ["1-10 struct A", "  3 var body: Int", "  5-8 var body: String", "  9 func after()", "11 struct B"], "a brace that opens in both branches")
+        XCTAssertEqual(try rows("Attributes.swift", """
+        @Suite(.tags(.a, .b)) struct T {
+            @Option(help: Help("x (y)")) var name: String
+            @objc(run:) private(set) static var run = 1
+            override class func make() {}
+        }
+        """), ["1-5 struct T", "  2 var name: String", "  3 private(set) static var run = 1", "  4 override class func make()"])
+        XCTAssertEqual(try rows("Raw.swift", ##"""
+        let quote = #"""#
+        let rule = /["{(]+/
+        let half = a / b
+        func after() {}
+        """##), ["1 let quote = #\"\"\"#", "2 let rule = /[\"{(]+/", "3 let half = a / b", "4 func after()"])
+    }
+
+    func testTypeScriptThatIsHardToRead() throws {
+        XCTAssertEqual(try rows("lines.ts", """
+        let a = 1
+        async function b() {}
+        type C =
+          | 'x'
+          | 'y'
+        export const enum Color { Red }
+        const D = () => <Modal id={id} />
+        function e(s) { return /[{"]/.test(s) }
+        function f() {}
+        """), ["1 let a = 1", "2 async function b()", "3-5 type C = | 'x' | 'y'", "6 const enum Color", "7 const D = () => <Modal id=", "8 function e(s)", "9 function f()"])
+        XCTAssertEqual(try rows("members.ts", """
+        class Box {
+          private handle = async (e: Event) => {
+            const inner = 1
+          }
+          count: number = 0
+          map<T extends Foo<U>>(a: T): void {
+            if (a) { }
+          }
+          get size() { return 1 }
+        }
+        declare module "shop" {
+          function sell(): void
+        }
+        declare global {
+          interface Window { a: string }
+        }
+        """), ["1-10 class Box", "  2-4 private handle = async (e: Event) =>", "  5 count: number = 0", "  6-8 map<T extends Foo<U>>(a: T): void", "  9 get size()",
+               "11-13 module \"shop\"", "  12 function sell(): void", "14-16 global", "  15 interface Window"])
+    }
+
+    func testMarkdownFences() throws {
+        XCTAssertEqual(try rows("f.md", """
+        # A
+        ```npm i```
+        ## B ##
+        ````md
+        ```
+        # no
+        ```
+        ````
+        ## C
+        """), ["1-9 A", "  3-8 B", "  9 C"])
+    }
+
+    // A link can point at anything on the Mac, and an answer that leaves a file out must say so.
+    func testAFolderStaysInItsRootAndNamesWhatItCannotRead() throws {
+        let outside = Files.join(NSTemporaryDirectory(), "outline-\(UUID().uuidString).swift")
+        try Files.write(outside, "func secret() {}\n")
+        defer { try? FileManager.default.removeItem(atPath: outside) }
+        try Files.write(Files.join(tmp, "a.swift"), "func a() {}\n")
+        try FileManager.default.createSymbolicLink(atPath: Files.join(tmp, "link.swift"), withDestinationPath: outside)
+        try Data([0xff, 0xfe, 0x00, 0xd8]).write(to: URL(fileURLWithPath: Files.join(tmp, "b.swift")))
+        let reg = ToolRegistry(AgentFiles.tools(Workspace(root: tmp)))
+        XCTAssertEqual(try reg.invoke("file_outline", [:]), "OK: 1 file with declarations\na.swift (1 lines): func a\nnot read (too large or not UTF-8): b.swift")
+        XCTAssertEqual(try reg.invoke("file_outline", ["symbol": "secret"]), "FAIL: nothing is called secret in this folder\nnot read (too large or not UTF-8): b.swift")
+    }
+
+    func testAnExtensionOfANestedTypeIsFoundByItsWholeName() throws {
+        try Files.write(Files.join(tmp, "Shop.swift"), shop)
+        let r = try ToolRegistry(AgentFiles.tools(Workspace(root: tmp))).invoke("file_outline", ["symbol": "Shop.Size"]).lines
+        XCTAssertEqual(r.first, "OK: 2 declarations")
+        XCTAssertTrue(r.contains("Shop.swift:25-27 extension Shop.Size: Codable"), r.joined(separator: "\n"))
+    }
+
+    func testAFileWithAMergeConflictIsListedOnce() throws {
+        func git(_ a: String...) { _ = Sh.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] + a) }
+        func commit(_ text: String) throws { try Files.write(Files.join(tmp, "a.swift"), text); git("add", "."); git("commit", "-qm", text) }
+        git("init", "-qb", "main"); try commit("func a() {}\n")
+        git("checkout", "-qb", "other"); try commit("func b() {}\n")
+        git("checkout", "-q", "main"); try commit("func c() {}\n")
+        git("merge", "other")
+        XCTAssertEqual(Sh.run(["git", "-C", tmp, "ls-files", "-c"]).out.lines.filter { !$0.isEmpty }.count, 3, "git itself names it three times")
+        XCTAssertEqual(try ToolRegistry(AgentFiles.tools(Workspace(root: tmp))).invoke("file_outline", [:]).lines.first, "OK: 1 file with declarations")
     }
 
     func testAFolderAndANameInIt() throws {
@@ -153,11 +263,14 @@ final class OutlineTests: Base {
     // Text that a person or a model wrote can be anything. It must neither crash nor take long.
     func testNoTextIsTooStrange() throws {
         for (k, t) in ["", "}", "}}}\nfunc a() {", "func", "func a(", "\"", "\"\"\"", "#\"", "/*", "let a = \"\\(", String(repeating: "\"\\(", count: 60_000),
-                       String(repeating: "{", count: 200_000), String(repeating: "func a() {\n", count: 20_000), "func a() {}\r\nfunc b() {}\r\n", "struct 🏠 { let 🚪 = 1 }"].enumerated() {
+                       String(repeating: "{", count: 200_000), String(repeating: "func a() {\n", count: 20_000), "func a() {}\r\nfunc b() {}\r\n", "struct 🏠 { let 🚪 = 1 }",
+                       String(repeating: "#", count: 60_000), String(repeating: ",/[", count: 60_000), String(repeating: "'", count: 60_001),
+                       String(repeating: "@a(", count: 60_000), String(repeating: "public ", count: 60_000), "# a" + String(repeating: " ", count: 60_000) + "b"].enumerated() {
             let started = Date()
             _ = try outline("s\(k).swift", t)
             _ = try outline("s\(k).ts", t)
             _ = try outline("s\(k).py", t)
+            _ = try outline("s\(k).md", t)
             XCTAssertLessThan(Date().timeIntervalSince(started), 5, "text \(k)")
         }
         XCTAssertEqual(try outline("crlf.swift", "func a() {}\r\nfunc b() {}\r\n"), ["OK: crlf.swift: 2 declarations in 2 lines", "1 func a()", "2 func b()"])
