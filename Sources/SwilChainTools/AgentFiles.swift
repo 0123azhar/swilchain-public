@@ -87,14 +87,14 @@ public enum AgentFiles: Sendable {
         return { rx.test($0) || rel != "." && rx.test(String($0.dropFirst(rel.count + 1))) }
     }
 
-    /// Files under `rel` (git-ignored ones left out), optionally filtered by a glob (`*.swift`, `App/**/*View.swift`).
-    @_spi(Internal) public static func list(_ root: String, _ rel: String, glob: String = "", limit: Int = 200) -> String {
+    /// Files under `rel`, git-ignored ones left out, or why they cannot be listed.
+    static func files(_ root: String, _ rel: String) -> (files: [String], fail: String?) {
         let base = Files.join(root, rel)
-        guard Files.exists(base) else { return "FAIL: \(rel) does not exist" }
+        guard Files.exists(base) else { return ([], "FAIL: \(rel) does not exist") }
         var files: [String]
         if isRepo(root) {
             let r = Sh.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z", "--", rel])
-            if !r.ok { return "FAIL: \(r.err.trimmed.cut(300))" }
+            if !r.ok { return ([], "FAIL: \(r.err.trimmed.cut(300))") }
             files = r.out.components(separatedBy: "\0").filter { !$0.isEmpty }
         } else if !Files.isDir(base) {
             files = [rel]
@@ -102,7 +102,13 @@ public enum AgentFiles: Sendable {
             files = (FileManager.default.enumerator(atPath: base)?.compactMap { $0 as? String } ?? [])
                 .filter { !Files.isDir(Files.join(base, $0)) }.map { rel == "." ? $0 : Files.join(rel, $0) }
         }
-        files = files.filter { !Workspace.isGit($0) }
+        return (files.filter { !Workspace.isGit($0) }, nil)
+    }
+
+    /// Files under `rel` (git-ignored ones left out), optionally filtered by a glob (`*.swift`, `App/**/*View.swift`).
+    @_spi(Internal) public static func list(_ root: String, _ rel: String, glob: String = "", limit: Int = 200) -> String {
+        var (files, fail) = files(root, rel)
+        if let fail { return fail }
         if !glob.isEmpty { files = files.filter(fits(glob, under: rel)) }
         files.sort()
         if files.isEmpty { return "OK: no files" + (glob.isEmpty ? "" : " match \(glob)") + " under \(rel)" }
@@ -155,10 +161,15 @@ public enum AgentFiles: Sendable {
             + hits.prefix(n).map { line($0, 260) }.joined(separator: "\n")
     }
 
-    /// file_read, file_list, file_search, file_write and file_edit inside `ws`.
+    /// file_outline, file_read, file_list, file_search, file_write and file_edit inside `ws`.
     public static func tools(_ ws: Workspace) -> [FunctionTool] {
         let root = ws.root
         return [
+            FunctionTool(name: "file_outline", desc: "Where things are in the code, for far less than reading it. path = a file: its declarations with their lines "
+                 + "(Markdown: its headings); a folder (default all): each file's types. symbol = a name such as Shop.sell: only that declaration's source, with its "
+                 + "comment. Swift, JavaScript, TypeScript, Python, GDScript, Markdown.", params: [.s("path", required: false), .s("symbol", required: false)]) { a in
+                try outline(root, a["path"].s.isEmpty ? "." : try ws.path(a["path"].s).rel, symbol: a["symbol"].s)
+            },
             FunctionTool(name: "file_read", desc: "Read a text file as numbered lines. offset = first line (default 1), limit = lines (default 150, max 400). "
                  + "Read only the range you need.", params: [.s("path"), .i("offset", ToolDispatch.offset), .i("limit", 1...maxRead)]) { a in
                 let p = try ws.path(a["path"].s)
