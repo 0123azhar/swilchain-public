@@ -192,6 +192,29 @@ final class OutlineTests: Base {
                "11-13 module \"shop\"", "  12 function sell(): void", "14-16 global", "  15 interface Window"])
     }
 
+    // A part of an expression would be taken for all of it.
+    func testAnExpressionOverSeveralLinesIsWhole() throws {
+        for t in ["let a = b ??\n    c", "let a = b -\n    c", "let a = b\n    ?? c", "let a = b\n    - c", "let a = b as\n    C", "let a = b\n    as? C", "let a = b *\n\n    c", "let a = try\n    b()",
+                  "let a = if b { 1 }\n    else { 2 }"] {
+            XCTAssertEqual(try rows("x.swift", t + "\nfunc after() {}\n").map { $0.components(separatedBy: " ")[0] }, ["1-\(t.lines.count)", "\(t.lines.count + 1)"], t)
+        }
+        for t in ["const a = b *\n  c", "const a = b\n  % c", "const a = b\n  -c", "class A\n  extends B {}", "const a = b ?\n  c :\n  d", "const a = b\n  instanceof C", "const a = await\n  b()"] {
+            XCTAssertEqual(try rows("x.ts", t + "\nfunction after() {}\n").map { $0.components(separatedBy: " ")[0] }, ["1-\(t.lines.count)", "\(t.lines.count + 1)"], t)
+        }
+        XCTAssertEqual(try rows("y.swift", "infix operator **\nlet a: [Int]?\nlet b: Set<Int>\nlet c: Int!\nfunc after() {}"),
+                       ["1 infix operator **", "2 let a: [Int]?", "3 let b: Set<Int>", "4 let c: Int!", "5 func after()"], "these signs end a line")
+    }
+
+    // The comment and the attributes above belong to a declaration, from their first line on.
+    func testWhatStandsAboveOverSeveralLines() throws {
+        func above(_ name: String, _ text: String) throws -> Int { try outline(name, text, symbol: "page").dropFirst().first.flatMap { Int($0.components(separatedBy: "\t")[0]) } ?? 0 }
+        XCTAssertEqual(try above("a.py", "x = 1\n@app.route(\n    '/x',\n)\n# why\n@login\ndef page():\n    pass\n"), 2)
+        XCTAssertEqual(try above("a.swift", "let x = 1\n/**\n Shows it.\n\n Twice.\n */\n@available(\n    macOS 15, *\n)\nfunc page() {}\n"), 2)
+        XCTAssertEqual(try above("b.swift", "let x = 1 /* one\n two */\nfunc page() {}\n"), 2, "not the line of another declaration")
+        XCTAssertEqual(try above("c.swift", "struct A {\n    @State var x = f(\n        1)\n    var page = 2\n}\n"), 4, "the attribute of another declaration")
+        XCTAssertEqual(try above("d.swift", String(repeating: "// licence\n", count: 5000) + "func page() {}\n"), 4941, "the declaration itself is always in the answer")
+    }
+
     func testMarkdownFences() throws {
         XCTAssertEqual(try rows("f.md", """
         # A
@@ -264,10 +287,11 @@ final class OutlineTests: Base {
     func testNoTextIsTooStrange() throws {
         for (k, t) in ["", "}", "}}}\nfunc a() {", "func", "func a(", "\"", "\"\"\"", "#\"", "/*", "let a = \"\\(", String(repeating: "\"\\(", count: 60_000),
                        String(repeating: "{", count: 200_000), String(repeating: "func a() {\n", count: 20_000), "func a() {}\r\nfunc b() {}\r\n", "struct 🏠 { let 🚪 = 1 }",
-                       String(repeating: "#", count: 60_000), String(repeating: ",/[", count: 60_000), String(repeating: "'", count: 60_001),
+                       String(repeating: "#", count: 60_000), String(repeating: ",/[", count: 60_000), String(repeating: "'", count: 60_001), "func a() {\n/*\n\r", "let a = \"\"\"\n\r",
                        String(repeating: "@a(", count: 60_000), String(repeating: "public ", count: 60_000), "# a" + String(repeating: " ", count: 60_000) + "b"].enumerated() {
             let started = Date()
             _ = try outline("s\(k).swift", t)
+            _ = try outline("s\(k).swift", t, symbol: "a")
             _ = try outline("s\(k).ts", t)
             _ = try outline("s\(k).py", t)
             _ = try outline("s\(k).md", t)

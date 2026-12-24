@@ -21,7 +21,7 @@ struct Outline {
     private static let maxNesting = 16
     private var code: [String] = []              // the lines with strings and comments blanked out
     private var depth: [Int] = []                // open brackets at the start of each line
-    private var inString: [Bool] = []            // whether the end of the line lies in a string
+    private var inString: [Bool] = [], inComment: [Bool] = []            // whether the end of the line lies in one
 
     static func language(_ path: String) -> Language? {
         switch (path as NSString).pathExtension.lowercased() {
@@ -41,8 +41,9 @@ struct Outline {
         if language == .markdown { items = Self.headings(lines); return }
         var blank = Blanked(bytes, language)
         blank.run()
-        code = Self.split(blank.out)
+        code = Array(Self.split(blank.out).prefix(lines.count))        // a last line of one \r in a comment has a space here and is none in `lines`
         inString = blank.inString
+        inComment = blank.inComment
         var d = 0, branches: [Int] = []
         for s in code {
             depth.append(d)
@@ -160,6 +161,12 @@ struct Outline {
 
     private func blank(_ l: Int) -> Bool { code[l].allSatisfy(\.isWhitespace) }
 
+    /// A line that ends like this has a next one: a comma, or an operator with a space before it. `Int?` and `Set<Int>` are complete.
+    private static let unfinished = Rx(#"(?:[=,:+]|->|&&|\|\||(?:^|\s)(?!/>)[-+*/%=<>&|^~?!.]+|\b(?:as[?!]?|is|in|try[?!]?|await|new|typeof|instanceof|extends|implements))$"#)
+    private static let goesOnSwift = Rx(#"^(?:[{.,=?:+]|->|&&|\|\||[-*/%<>&|^~!]+\s|(?:where|throws|async|rethrows|as[?!]?|is|else)\b)"#)
+    private static let goesOn = Rx(#"^(?:[{.,=?:+|&%^>-]|[*/<]\s|(?:extends|implements|instanceof|in|as|satisfies)\s)"#)
+    private static let isOperator = Rx(#"\boperator\s"#)
+
     /// The first line after which every bracket is closed again and nothing goes on: neither this line nor the next one says so.
     private func endByBrackets(_ start: Int) -> Int {
         let swift = language == .swift
@@ -169,10 +176,8 @@ struct Outline {
             if !blank(l) { tail = code[l].trimmed }
             if inString[l] || depth[l + 1] > depth[start] { continue }
             if depth[l + 1] < depth[start] { return l }
-            if (["=", ",", "->", "+", "&&", "||", ":", "=>"] + (swift ? [] : ["|", "&"])).contains(where: tail.hasSuffix) { continue }
             let next = code[(l + 1)...].prefix(8).first { !$0.allSatisfy(\.isWhitespace) }?.trimmed ?? ""
-            let goesOn = ["{", ".", ",", "=", "?", ":", "+", "&&", "||"] + (swift ? ["->", "where ", "throws", "async ", "rethrows"] : ["|", "&"])
-            if goesOn.contains(where: next.hasPrefix) { continue }
+            if !Self.isOperator.test(code[start]), Self.unfinished.test(tail) || (swift ? Self.goesOnSwift : Self.goesOn).test(next) { continue }
             return l
         }
         return code.count - 1
@@ -266,17 +271,28 @@ struct Outline {
 
     /// The source of one declaration as numbered lines, together with the comment and the attributes above it.
     func source(_ i: Item) -> [String] {
-        var from = i.lines.lowerBound
-        let marks = language == .markdown ? [] : indented ? ["#", "@"] : ["//", "/*", "*", "@"]
-        while from > 1, case let above = lines[from - 2].trimmed, marks.contains(where: above.hasPrefix) { from -= 1 }
-        return (from...i.lines.upperBound).map { "\($0)\t\(AgentFiles.line(lines[$0 - 1], 400))" }
+        var from = i.lines.lowerBound - 1
+        while language != .markdown, let k = above(from) { from = k }
+        return (max(from + 1, i.lines.lowerBound - 60)...i.lines.upperBound).map { "\($0)\t\(AgentFiles.line(lines[$0 - 1], 400))" }
+    }
+
+    /// Where the comment or the attribute begins that ends right above line `l` (both counted from 0), nil if there is none.
+    private func above(_ l: Int) -> Int? {
+        var k = l - 1
+        guard k >= 0, !lines[k].allSatisfy(\.isWhitespace) else { return nil }
+        if blank(k) {
+            while k > 0, inComment[k - 1] { k -= 1 }
+            return blank(k) ? k : k + 1 < l ? k + 1 : nil
+        }
+        while k > 0, depth[k] > depth[l] { k -= 1 }
+        return code[k].trimmed.hasPrefix("@") && !items.contains { $0.lines.upperBound == l } ? k : nil
     }
 }
 
 /// A source text with comments as spaces and strings as quotes, byte for byte, so that a bracket or a word in them counts for nothing.
 private struct Blanked {
     private let t: [UInt8], language: Outline.Language
-    private(set) var out: [UInt8], inString: [Bool]
+    private(set) var out: [UInt8], inString: [Bool], inComment: [Bool]
     private var i = 0
     /// For a quote or a slash: up to where none closes on this line, so that no line is read again for each of them.
     private var unclosed: [UInt8: Int] = [:]
@@ -286,6 +302,7 @@ private struct Blanked {
         out = bytes
         self.language = language
         inString = Array(repeating: false, count: bytes.reduce(1) { $1 == 10 ? $0 + 1 : $0 })
+        inComment = inString
     }
 
     private func at(_ k: Int) -> UInt8 { k < t.count ? t[k] : 0 }
@@ -307,7 +324,7 @@ private struct Blanked {
                     if has("/*", i), open == 0 || language == .swift { open += 1; i += 2 } else if has("*/", i) { open -= 1; i += 2 } else { i += 1 }
                 } while open > 0 && i < t.count
                 blank(start, min(i, t.count))
-                for k in start..<min(i, t.count) where t[k] == 10 { line += 1 }
+                for k in start..<min(i, t.count) where t[k] == 10 { inComment[line] = true; line += 1 }
             } else if let end = string(i, 0) ?? expression(i, last) {
                 i = min(end, t.count)
                 last = i - 1
