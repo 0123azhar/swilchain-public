@@ -9,6 +9,8 @@ Read this first. It holds what earlier sessions had to find out, so that you nee
   declarations with their lines, and `studio outline Sources` every file with its types. The `studio` command is part of
   [Game Studio](https://github.com/0123azhar/azarga): `~/Applications/Game Studio.app/Contents/MacOS/studio`. The outline of this repository is an
   eighth of its source.
+- `studio edit FILE` changes a file by exact lines from stdin, and `studio handoff` shows what the last session left. Azarga's
+  [AGENTS.md](https://github.com/0123azhar/azarga/blob/main/AGENTS.md) names the rest, instead of helper scripts of your own.
 - Without it: `grep -nE "^\s*(@\S+ )*((public|private|static|final) )*(func|struct|class|enum|protocol|extension) " FILE`, then `sed -n 40,80p FILE`.
 - Every file begins with one or two lines that say what it is for: `head -2 Sources/*/*.swift`.
 - Tests mirror the sources: `Tests/SwilChainTests/<Product>/`. `Support.swift` there has `Base` with a temporary folder `tmp`.
@@ -32,7 +34,8 @@ scripts/check.sh all                                            # before a merge
 
 A check prints one `OK:` or `FAIL:` line and names each failed test with its place. Logs are in `.build/checks`.
 
-1. Write the test first and see it fail. For a fix, take the fix out once more and see the test fail for that reason.
+1. Write the test first and see it fail. For a fix, take the fix out once more and see the test fail for that reason:
+   `studio red "swift test --filter OutlineTests"` does that and puts your files back; `--base main` for a whole branch.
 2. Record the change under "Unreleased" in [CHANGELOG.md](CHANGELOG.md).
 3. Branch, push, pull request, review, merge. Then `scripts/release.sh X.Y.Z` on `main`, once the changelog and the README name that version. It runs
    every check again and makes the tag. A pushed tag is never moved.
