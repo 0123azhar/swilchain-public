@@ -242,6 +242,75 @@ final class MCPClientTests: Base {
         }
     }
 
+    // The timeout covered the wait for the answer only. A server that hangs reads nothing, so a request that did not fit in the pipe
+    // (64 KB) waited for as long as the server ran, and every other request to it waited, too.
+    func testARequestEndsAtItsTimeoutWhenTheServerReadsNothing() async throws {
+        let peer = """
+        import json, os, sys, time
+        for line in sys.stdin:
+            m = json.loads(line)
+            if 'id' in m: print(json.dumps({'id': m['id'], 'result': os.getpid()}), flush=True)
+            if m['method'] == 'hang': time.sleep(30)
+        """
+        let launches = Locked(0)
+        let client = MCPClient("local", client: "test") {
+            launches.withValue { $0 += 1 }
+            return ("/usr/bin/python3", ["-u", "-c", peer], nil)
+        }
+        let server = Int32(try await client.request("hang", timeout: 10).int), start = now()
+        do {
+            _ = try await client.request("write", ["text": J(String(repeating: "x", count: 300_000))], timeout: 1)
+            XCTFail("a server that reads nothing answered")
+        } catch { XCTAssertEqual("\(error)", "local did not answer write within 1s") }
+        XCTAssertLessThan(now() - start, 10)
+        let next = try await client.request("next", timeout: 10)          // it got half a message, so it is not asked again
+        XCTAssertEqual(launches.v, 2)
+        XCTAssertNotEqual(Int32(next.int), server)
+        while Self.alive(server), now() < start + 20 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(Self.alive(server), "the server that hung is still running")
+    }
+
+    // It got one SIGTERM. A server that handles the signal in the loop that hangs, or one behind a wrapper such as npx, ran on for good.
+    func testAServerThatDoesNotListenToSIGTERMIsStoppedWithItsWrapper() async throws {
+        let peer = """
+        import json, os, signal, sys, time
+        signal.signal(signal.SIGTERM, lambda *a: None)
+        for line in sys.stdin:
+            m = json.loads(line)
+            if 'id' in m: print(json.dumps({'id': m['id'], 'result': os.getpid()}), flush=True)
+            if m['method'] == 'hang':
+                while True: time.sleep(1)
+        """
+        let file = NSTemporaryDirectory() + "peer-\(UUID().uuidString).py"
+        try peer.write(toFile: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        let client = MCPClient("local", client: "test") { ("/bin/sh", ["-c", "/usr/bin/python3 -u '\(file)'; true"], nil) }
+        let server = Int32(try await client.request("hang", timeout: 10).int), start = now()
+        defer { kill(server, SIGKILL) }
+        do {
+            _ = try await client.request("write", ["text": J(String(repeating: "x", count: 300_000))], timeout: 1)
+            XCTFail("a server that reads nothing answered")
+        } catch { XCTAssertEqual("\(error)", "local did not answer write within 1s") }
+        XCTAssertLessThan(now() - start, 5, "the caller waited for the server to end")
+        while Self.alive(server), now() < start + 20 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(Self.alive(server), "the server that hung is still running")
+    }
+
+    // Everything that had arrived of a line was searched again with each piece of it: an answer of 5 MB took 3 s, one of 20 MB 46 s.
+    func testALongAnswerTakesTimeInProportion() async throws {
+        let peer = """
+        import json, sys
+        for line in sys.stdin:
+            m = json.loads(line)
+            if 'id' in m: print(json.dumps({'id': m['id'], 'result': 'x' * m['params'].get('size', 0)}), flush=True)
+        """
+        let client = MCPClient("local", client: "test") { ("/usr/bin/python3", ["-u", "-c", peer], nil) }
+        _ = try await client.request("small", timeout: 10)
+        let start = now(), reply = try await client.request("large", ["size": 16_000_000], timeout: 120)
+        XCTAssertEqual(reply.s.utf8.count, 16_000_000)
+        XCTAssertLessThan(now() - start, 12)
+    }
+
     /// Whether `pid` is a live process (a zombie counts as gone).
     static func alive(_ pid: Int32) -> Bool {
         var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.size, mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]

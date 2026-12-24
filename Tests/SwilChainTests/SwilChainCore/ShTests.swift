@@ -39,13 +39,24 @@ final class ShTests: Base {
         XCTAssertEqual(Sh.run(["/bin/echo", String(repeating: "ö", count: 110_000)]).out.count, 110_001)
     }
 
+    /// What a command writes when a `LineProc` runs it.
+    private func said(_ command: [String], _ env: [String: String]) -> String {
+        guard let p = LineProc(command, env: env) else { return "did not start" }
+        var lines: [String] = []
+        while case .line(let l) = p.next(timeout: 5) { lines.append(l) }
+        _ = p.wait(timeout: 5)
+        return lines.joined(separator: "\n")
+    }
+
     // In some languages' encodings a shell reads the end of a letter and the quote after it as one letter: what followed ran as a command.
     func testAnArgumentIsNeverACommandWhateverTheLocale() {
         let marker = Files.join(tmp, "ran"), text = "ö あ'$(touch \(marker))あ'`touch \(marker)`"
         for locale in ["en_US.UTF-8", "ja_JP.SJIS", "zh_CN.GBK", "zh_CN.GB18030", "zh_TW.Big5", "C"] {
-            let r = Sh.run(["/usr/bin/printf", "%s", text], env: ["PATH": "/usr/bin:/bin", "LC_ALL": locale])
-            XCTAssertEqual(Array(r.out.utf8), Array(text.utf8), locale)
-            XCTAssertFalse(Files.exists(marker), locale)
+            let command = ["/usr/bin/printf", "%s", text], env = ["PATH": "/usr/bin:/bin", "LC_ALL": locale]
+            for out in [Sh.run(command, env: env).out, said(command, env)] {
+                XCTAssertEqual(Array(out.utf8), Array(text.utf8), locale)
+                XCTAssertFalse(Files.exists(marker), locale)
+            }
         }
     }
 
@@ -55,8 +66,10 @@ final class ShTests: Base {
         try FileManager.default.copyItem(atPath: "/usr/bin/env", toPath: program)
         XCTAssertTrue(Sh.run(["/usr/bin/codesign", "-s", "-", "-f", program]).ok)              // no longer a part of the system, which gets no such path
         for name in ["plain", "größe"] {
-            let r = Sh.run([program, "NAME=\(name)"], env: ["PATH": "/usr/bin:/bin", "DYLD_LIBRARY_PATH": "/my libs/it's"])
-            XCTAssertEqual(r.out.lines.filter { $0.hasPrefix("DYLD_") || $0.hasPrefix("NAME=") }.sorted(), ["DYLD_LIBRARY_PATH=/my libs/it's", "NAME=\(name)"], r.err)
+            let command = [program, "NAME=\(name)"], env = ["PATH": "/usr/bin:/bin", "DYLD_LIBRARY_PATH": "/my libs/it's"]
+            for out in [Sh.run(command, env: env).out, said(command, env)] {
+                XCTAssertEqual(out.lines.filter { $0.hasPrefix("DYLD_") || $0.hasPrefix("NAME=") }.sorted(), ["DYLD_LIBRARY_PATH=/my libs/it's", "NAME=\(name)"])
+            }
         }
     }
 
@@ -146,6 +159,64 @@ final class ShTests: Base {
         XCTAssertFalse(Files.exists(marker), "a cancelled run started its command")
     }
 
+    // What a command had said was lost when something that it left in the background kept its output open: `out` and `err` were empty.
+    // What it left behind goes on, also when it writes later.
+    func testOutputIsKeptWhenAProgramLeftInTheBackgroundHoldsThePipes() {
+        let marker = Files.join(tmp, "wrote")
+        let r = Sh.run(["/bin/sh", "-c", "echo out; echo err >&2; (sleep 8; echo late && echo late >&2 && touch \"$1\") &", "sh", marker])
+        XCTAssertEqual([r.out, r.err], ["out\n", "err\n"])
+        XCTAssertEqual(r.code, 0)
+        XCTAssertFalse(Files.exists(marker), "the run waited for the program in the background")
+        let end = now() + 20
+        while !Files.exists(marker), now() < end { usleep(50_000) }
+        XCTAssertTrue(Files.exists(marker), "writing after the run had returned ended the program in the background")
+    }
+
+    // Each run needed threads of the shared pool to read its pipes and to end it at its timeout. The pool has 64, so when as many runs
+    // waited on it, none of them went on: they hung for good, whatever their timeout.
+    func testMoreRunsAtOnceThanThePoolHasThreads() {
+        let codes = Locked<[Int32]>([]), bytes = Locked(0), all = DispatchGroup()
+        for i in 0..<80 {
+            DispatchQueue.global().async(group: all) {
+                let r = i % 8 == 0 ? Sh.run(["/bin/sleep", "60"], timeout: 1) : Sh.run(["/bin/sh", "-c", "head -c 200000 /dev/zero | tr '\\0' a"])
+                codes.withValue { $0.append(r.code) }
+                bytes.withValue { $0 += r.out.utf8.count }
+            }
+        }
+        XCTAssertEqual(all.wait(timeout: .now() + 45), .success, "the runs hang")
+        XCTAssertEqual(codes.v.sorted(), [Int32](repeating: 0, count: 70) + [Int32](repeating: 124, count: 10))
+        XCTAssertEqual(bytes.v, 14_000_000)
+    }
+
+    // A command gets the usual signal handling whatever its host does, stands in a group of its own, and gets no open file of the host.
+    func testACommandStartsWithTheUsualSignalsInItsOwnGroupWithoutTheHostsFiles() {
+        let secret = Files.join(tmp, "secret")
+        XCTAssertNoThrow(try Files.write(secret, "x"))
+        let file = open(secret, O_RDONLY), fd = fcntl(file, F_DUPFD, 200)       // not close-on-exec
+        defer { close(file); close(fd) }
+        let done = DispatchSemaphore(value: 0), said = Locked("")
+        DispatchQueue.global().async {                           // a pool thread blocks most signals, and `Sh` ignores SIGPIPE
+            said.v = Sh.run(["/bin/sh", "-c", "yes | head -1; echo ${PIPESTATUS[0]}; kill -TERM $$; echo deaf"]).out
+                + Sh.run(["/bin/sh", "-c", "[ \"$(ps -o pgid= -p $$ | tr -d ' ')\" = $$ ] && echo leader; ls /dev/fd | tr '\\n' ' '"]).out
+            done.signal()
+        }
+        done.wait()
+        let lines = said.v.lines
+        XCTAssertEqual(Array(lines.prefix(3)), ["y", "141", "leader"])
+        XCTAssertFalse((lines.last ?? "").split(separator: " ").contains("\(fd)"), "the command got the host's file \(fd): \(lines.last ?? "")")
+    }
+
+    // The program is found and started in the folder it is given; what cannot start says why.
+    func testACommandThatCannotStartIs127() throws {
+        XCTAssertEqual(Sh.run(["/bin/pwd"], cwd: tmp).out.trimmed, try XCTUnwrap(realpath(tmp, nil).map { String(cString: $0) }))
+        let plain = Files.join(tmp, "plain.txt")
+        try Files.write(plain, "text")
+        for r in [Sh.run(["/bin/echo"], cwd: Files.join(tmp, "missing")), Sh.run([plain]), Sh.run([tmp])] {
+            XCTAssertEqual(r.code, 127)
+            XCTAssertFalse(r.err.isEmpty)
+        }
+    }
+
     // Sh.stream and LineProc never closed their pipe ends: 2 and 6 descriptors per failed launch, 1 and 2 per finished run.
     func testStreamAndLineProcClosePipesAfterFailureAndExit() {
         func openFDs() -> Int { (0..<4096).filter { fcntl(Int32($0), F_GETFD) != -1 }.count }
@@ -169,6 +240,18 @@ final class ShTests: Base {
             while openFDs() - before >= 10, now() < end { usleep(50_000) }
             XCTAssertLessThan(openFDs() - before, 10, "\(name) leaked \(openFDs() - before) descriptors over 20 runs")
         }
+    }
+
+    // Everything that had arrived of a line was searched again with each piece of it. A CLI sends an image that its tool has read as one
+    // line, and one of 5 MB took 3 s, 20 MB 50 s.
+    func testALongLineTakesTimeInProportion() throws {
+        let p = try XCTUnwrap(LineProc(["/bin/sh", "-c", "echo one; head -c 24000000 /dev/zero | tr '\\0' x; echo; printf 'two\\nlast ö'"])), start = now()
+        var got: [String] = []
+        while case .line(let l) = p.next(timeout: 60) { got.append(l) }
+        XCTAssertLessThan(now() - start, 12)
+        XCTAssertEqual(got.map(\.utf8.count), [3, 24_000_000, 3, 7])
+        XCTAssertEqual(got.last, "last ö")
+        XCTAssertEqual(p.wait(timeout: 5), 0)
     }
 
     // What catches the signal and works on is killed after the wait: the program, what it started, or both. So is a program that nobody asked.

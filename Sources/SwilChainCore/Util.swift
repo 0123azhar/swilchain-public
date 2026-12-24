@@ -266,6 +266,27 @@ public struct Rx: Sendable {
     }
 }
 
+/// Cuts bytes that arrive in pieces into lines. It looks at each byte once, so a long line takes time in proportion to its length.
+@_spi(Internal) public struct LineCutter: Sendable {
+    private var begun = Data()                                 // the line still arriving
+    @_spi(Internal) public init() {}
+
+    /// The lines that `piece` completes, without their ends.
+    @_spi(Internal) public mutating func add(_ piece: Data) -> [String] {
+        var lines: [String] = [], from = piece.startIndex
+        while let end = piece[from...].firstIndex(of: 0x0a) {
+            lines.append(String(decoding: begun + piece[from..<end], as: UTF8.self))
+            begun = Data()
+            from = end + 1
+        }
+        begun.append(piece[from...])
+        return lines
+    }
+
+    /// What came after the last line's end, "" for nothing.
+    @_spi(Internal) public var rest: String { String(decoding: begun, as: UTF8.self) }
+}
+
 @_spi(Internal) public final class Box<T> { @_spi(Internal) public var v: T; @_spi(Internal) public init(_ v: T) { self.v = v } }
 
 @_spi(Internal) public enum Sh: Sendable {
@@ -282,12 +303,18 @@ public struct Rx: Sendable {
 
     /// nil for a program that is not there, and for arguments that no program can get (`unusable`).
     static func make(_ args: [String], cwd: String?, env: [String: String]?) -> Process? {
-        _ = once
-        guard let first = args.first, !unusable(args), let exe = which(first) ?? (first.contains("/") ? first : nil) else { return nil }
+        guard let exe = program(args) else { return nil }
         let p = Process()
         command(p, exe, Array(args.dropFirst()), env: env)
         if let cwd = cwd, !cwd.isEmpty { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
         return p
+    }
+
+    /// The program that a command names, as an absolute path; nil when it is not there or the arguments are `unusable`.
+    private static func program(_ args: [String]) -> String? {
+        _ = once
+        guard let first = args.first, !unusable(args), let exe = which(first) ?? (first.contains("/") ? first : nil) else { return nil }
+        return URL(fileURLWithPath: exe).path
     }
 
     /// Whether an argument holds a zero byte, which ends an argument. `Process` raises an exception for it that nothing in Swift can catch.
@@ -356,41 +383,127 @@ public struct Rx: Sendable {
         return autoreleasepool { runPooled(args, cwd: cwd, env: env, input: input, timeout: timeout, cancellation: cancellation) }
     }
 
+    /// One loop on the caller's thread starts the program, moves its input and output and waits for it. Nothing here may need a thread of
+    /// the shared pool: when 64 callers on that pool waited for their commands, none was left to read what the commands wrote or to end
+    /// them at their timeout. `Process` reports the end of a program through that pool, too.
     private static func runPooled(_ args: [String], cwd: String?, env: [String: String]?, input: String?, timeout: Double, cancellation: CancellationToken?) -> ShResult {
         if cancellation?.isCancelled == true { return ShResult(code: -SIGKILL, out: "", err: "") }   // the code a cancelled run reports
-        guard let p = make(args, cwd: cwd, env: env) else { return notStarted(args) }
-        let o = Pipe(), e = Pipe()
-        let i: Pipe? = input == nil ? nil : Pipe()
-        p.standardOutput = o
-        p.standardError = e
-        p.standardInput = i ?? FileHandle.nullDevice
-        // Wait on the termination signal, not waitUntilExit(): that polls the run loop and added ~60 ms to every short command.
-        let exited = DispatchSemaphore(value: 0)               // thread-bound: run blocks its plain-thread caller until the child exits
-        p.terminationHandler = { _ in exited.signal() }
-        do { try p.run() } catch { return ShResult(code: 127, out: "", err: "OSError: \(error.localizedDescription)") }
-        let od = OSAllocatedUnfairLock(initialState: Data()), ed = OSAllocatedUnfairLock(initialState: Data())
-        let timedOut = OSAllocatedUnfairLock(initialState: false), pid = p.processIdentifier
-        let g = DispatchGroup()
-        DispatchQueue.global().async(group: g) { let d = o.fileHandleForReading.readDataToEndOfFile(); od.withLock { $0 = d } }
-        DispatchQueue.global().async(group: g) { let d = e.fileHandleForReading.readDataToEndOfFile(); ed.withLock { $0 = d } }
-        let timer = DispatchWorkItem { timedOut.withLock { $0 = true }; Sh.killTree(pid) }  // children too, so none outlive the timeout
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-        if let input = input {                                 // after arming the timer: a child that never reads stdin blocks this write
-            try? i?.fileHandleForWriting.write(contentsOf: Data(input.utf8))
-            try? i?.fileHandleForWriting.close()
+        guard let exe = program(args) else { return notStarted(args) }
+        func uptime() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+        let events = kqueue()
+        var pid: pid_t = 0, pipes: [Int32] = [], ours: [Int32] = []
+        defer { if events >= 0 { close(events) } }
+        // Our ends of the pipes: its output, its errors and, with an `input`, its input. The other ends are the program's.
+        for i in 0..<(input == nil ? 2 : 3) {
+            guard events >= 0, let ends = pipe() else { break }
+            pipes += [ends.read, ends.write]
+            ours.append(i == 2 ? ends.write : ends.read)
+            _ = fcntl(ours[i], F_SETFL, O_NONBLOCK)
         }
-        if let cancellation {
-            while exited.wait(timeout: .now() + 0.05) == .timedOut {
-                if cancellation.isCancelled { killTree(pid) }
+        let theirs = pipes.filter { !ours.contains($0) }, complete = ours.count == (input == nil ? 2 : 3)
+        let failed = complete ? spawn(exe, args, cwd: cwd, env: env, out: theirs[0], err: theirs[1], in: input == nil ? nil : theirs[2], &pid) : errno
+        theirs.forEach { close($0) }
+        if failed != 0 {
+            ours.forEach { close($0) }
+            return ShResult(code: 127, out: "", err: "OSError: \(String(cString: strerror(failed)))")
+        }
+        func watch(_ id: Int32, _ filter: Int32, _ notes: UInt32 = 0) -> Bool {
+            var event = kevent(ident: UInt(id), filter: Int16(filter), flags: UInt16(EV_ADD), fflags: notes, data: 0, udata: nil)
+            return kevent(events, &event, 1, nil, 0, nil) == 0
+        }
+        func shut(_ i: Int) { close(ours[i]); ours[i] = -1 }       // which also ends the watch
+        for i in ours.indices { _ = watch(ours[i], i == 2 ? EVFILT_WRITE : EVFILT_READ) }
+        var said = [Data(), Data()], rest = Array((input ?? "").utf8)[...], status: Int32 = 0, ended: Double?, timedOut = false
+        func reap() {
+            while waitpid(pid, &status, 0) < 0 { if errno != EINTR { status = 127 << 8; break } }
+            ended = uptime()
+        }
+        if !watch(pid, EVFILT_PROC, NOTE_EXIT) { reap() }          // it has ended already
+        if input?.isEmpty == true { shut(2) }
+        let deadline = uptime() + timeout, room = 1 << 16, buffer = UnsafeMutableRawPointer.allocate(byteCount: room, alignment: 16)
+        defer { buffer.deallocate() }
+        var ready = Array(repeating: kevent(), count: 4)
+        while ended == nil || ours.contains(where: { $0 >= 0 }) {
+            var wait = 3600.0
+            if let ended {                                         // a program that it left in the background keeps a pipe open: give it 5 s
+                wait = ended + 5 - uptime()
+                if wait <= 0 { break }
+            } else {
+                if !timedOut {
+                    wait = min(wait, deadline - uptime())
+                    if wait <= 0 { timedOut = true; killTree(pid); continue }       // children too, so none outlive the timeout
+                }
+                if let cancellation {
+                    if cancellation.isCancelled { killTree(pid) }
+                    wait = min(wait, 0.05)
+                }
             }
-        } else {
-            exited.wait()
+            var pause = timespec(tv_sec: Int(wait), tv_nsec: Int((wait - wait.rounded(.down)) * 1e9))
+            let count = kevent(events, nil, 0, &ready, Int32(ready.count), &pause)
+            for event in ready.prefix(max(0, Int(count))) {
+                if event.filter == Int16(EVFILT_PROC) { reap(); continue }
+                guard let i = ours.firstIndex(of: Int32(event.ident)) else { continue }
+                let n = i == 2 ? rest.withUnsafeBytes { write(ours[i], $0.baseAddress, $0.count) } : read(ours[i], buffer, room)
+                if n < 0, errno == EAGAIN || errno == EINTR { continue }
+                if n > 0, i == 2 { rest = rest.dropFirst(n) } else if n > 0 { said[i].append(buffer.assumingMemoryBound(to: UInt8.self), count: n) }
+                if n <= 0 || i == 2 && rest.isEmpty { shut(i) }
+            }
         }
-        timer.cancel()
-        // Readers still blocked after 5 s (a grandchild kept the pipe open) keep their handle; everything else is closed now.
-        if g.wait(timeout: .now() + 5) == .success { try? o.fileHandleForReading.close(); try? e.fileHandleForReading.close() }
-        let code: Int32 = timedOut.withLock { $0 } ? 124 : (p.terminationReason == .uncaughtSignal ? -p.terminationStatus : p.terminationStatus)
-        return ShResult(code: code, out: String(decoding: od.withLock { $0 }, as: UTF8.self), err: String(decoding: ed.withLock { $0 }, as: UTF8.self))
+        if ours.count > 2, ours[2] >= 0 { shut(2) }
+        let held = ours.filter { $0 >= 0 }                         // still read, or what holds them would end at its next line
+        if !held.isEmpty { Thread.detachNewThread { drain(held) } }
+        let code: Int32 = timedOut ? 124 : status & 0x7f == 0 ? (status >> 8) & 0xff : -(status & 0x7f)
+        return ShResult(code: code, out: String(decoding: said[0], as: UTF8.self), err: String(decoding: said[1], as: UTF8.self))
+    }
+
+    /// A pipe that no other program gets, clear of the numbers of the standard streams, which a host can have closed.
+    private static func pipe() -> (read: Int32, write: Int32)? {
+        var ends: [Int32] = [-1, -1]
+        guard Darwin.pipe(&ends) == 0 else { return nil }
+        let high = ends.map { fcntl($0, F_DUPFD_CLOEXEC, 3) }, why = errno
+        ends.forEach { close($0) }
+        if high.contains(-1) {
+            high.filter { $0 >= 0 }.forEach { close($0) }
+            errno = why
+            return nil
+        }
+        return (high[0], high[1])
+    }
+
+    /// Starts a program the way `Process` does: in a group of its own, with the usual handling of every signal, and without any file of
+    /// this process but the three streams. The program gets its arguments byte by byte. Returns 0 or an error number.
+    private static func spawn(_ exe: String, _ args: [String], cwd: String?, env: [String: String]?, out: Int32, err: Int32, in input: Int32?, _ pid: inout pid_t) -> Int32 {
+        var files: posix_spawn_file_actions_t?, attributes: posix_spawnattr_t?, none = sigset_t(), every = sigset_t()
+        posix_spawn_file_actions_init(&files)
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawn_file_actions_destroy(&files); posix_spawnattr_destroy(&attributes) }
+        if let input { posix_spawn_file_actions_adddup2(&files, input, 0) } else { posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDWR, 0) }
+        posix_spawn_file_actions_adddup2(&files, out, 1)
+        posix_spawn_file_actions_adddup2(&files, err, 2)
+        if let cwd, !cwd.isEmpty { posix_spawn_file_actions_addchdir_np(&files, cwd) }
+        sigemptyset(&none)
+        sigfillset(&every)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        posix_spawnattr_setsigdefault(&attributes, &every)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+        let argv = ([exe] + args.dropFirst()).map { strdup($0) } + [nil], envp = (env ?? environment()).map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { (argv + envp).forEach { free($0) } }
+        return posix_spawn(&pid, exe, &files, &attributes, argv, envp)
+    }
+
+    /// Reads pipes to their end and closes them.
+    private static func drain(_ pipes: [Int32]) {
+        var left = pipes.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }, buffer = [UInt8](repeating: 0, count: 4096)
+        while !left.isEmpty {
+            _ = poll(&left, nfds_t(left.count), -1)
+            left.removeAll { p in
+                guard p.revents != 0 else { return false }
+                let n = read(p.fd, &buffer, buffer.count)
+                if n > 0 || n < 0 && (errno == EAGAIN || errno == EINTR) { return false }
+                close(p.fd)
+                return true
+            }
+        }
     }
 
     /// Run with stdout and stderr merged, handing each line to `onLine` (on the calling thread) while it runs. Killed with
@@ -417,13 +530,10 @@ public struct Rx: Sendable {
             }
             try? out.close()                                   // a grandchild holding the pipe keeps this thread, and the handle, alive
         }
-        var all = "", pending = Data(), killed = false, stalled = false
+        var all = "", lines = LineCutter(), killed = false, stalled = false
         let t0 = now()
         func drain() {
-            pending.append(shared.withLock { s in defer { s.buf.removeAll() }; return s.buf })
-            while let nl = pending.firstIndex(of: 0x0a) {
-                let line = String(decoding: pending[pending.startIndex..<nl], as: UTF8.self)
-                pending.removeSubrange(pending.startIndex...nl)
+            for line in lines.add(shared.withLock({ s in defer { s.buf = Data() }; return s.buf })) {
                 all += line + "\n"
                 onLine(line)
             }
@@ -441,7 +551,7 @@ public struct Rx: Sendable {
         let until = now() + 5                                 // a grandchild may hold the pipe open: give it 5 s
         while now() < until { if shared.withLock({ $0.eof }) { break }; usleep(50_000) }
         drain()
-        if !pending.isEmpty { let line = String(decoding: pending, as: UTF8.self); all += line; onLine(line) }
+        if !lines.rest.isEmpty { all += lines.rest; onLine(lines.rest) }
         let code: Int32 = killed ? 124 : (p.terminationReason == .uncaughtSignal ? -p.terminationStatus : p.terminationStatus)
         return (ShResult(code: code, out: all, err: ""), stalled)
     }
@@ -465,6 +575,18 @@ public struct Rx: Sendable {
         for other in group.sorted() where !all.contains(other) { all.append(other); follow() }
         for p in all { kill(p, signal == SIGTERM && ignores(p, signal) ? SIGKILL : signal) }
         return all
+    }
+
+    /// SIGTERM to a process and everything that it started, and SIGKILL to what still runs 5 seconds later. Returns at once.
+    @_spi(Internal) public static func end(_ p: Process) {
+        guard p.isRunning else { return }
+        let pid = p.processIdentifier, asked = killTree(pid, SIGTERM)
+        Thread.detachNewThread {
+            let until = now() + 5
+            func left() -> [Int32] { asked.filter { $0 == pid ? p.isRunning : kill($0, 0) == 0 } }
+            while !left().isEmpty, now() < until { usleep(50_000) }
+            for other in left() { killTree(other) }
+        }
     }
 
     private static func ignores(_ pid: Int32, _ signal: Int32) -> Bool {
@@ -518,17 +640,13 @@ public struct Rx: Sendable {
         }
         let out = outPipe.fileHandleForReading, err = errPipe.fileHandleForReading
         Thread.detachNewThread { [weak self] in
-            var buf = Data()
+            var lines = LineCutter()
             while true {
                 let d = out.availableData
                 if d.isEmpty { break }
-                buf.append(d)
-                while let nl = buf.firstIndex(of: 0x0a) {
-                    self?.push(String(decoding: buf[buf.startIndex..<nl], as: UTF8.self))
-                    buf.removeSubrange(buf.startIndex...nl)
-                }
+                for line in lines.add(d) { self?.push(line) }
             }
-            if !buf.isEmpty { self?.push(String(decoding: buf, as: UTF8.self)) }
+            if !lines.rest.isEmpty { self?.push(lines.rest) }
             self?.push(nil)
             try? out.close()
         }
@@ -536,7 +654,7 @@ public struct Rx: Sendable {
             while true {
                 let d = err.availableData
                 if d.isEmpty { break }
-                guard let me = self else { break }
+                guard let me = self else { continue }          // read on, or what the program left would end at its next line
                 me.cond.lock()
                 me.errText = (me.errText + String(decoding: d, as: UTF8.self)).tail(4000)
                 me.cond.unlock()
@@ -573,6 +691,9 @@ public struct Rx: Sendable {
         }
         return .eof                                            // EOF stays queued
     }
+
+    /// How many lines have arrived that `next` has not returned.
+    @_spi(Internal) public var waiting: Int { cond.withLock { queue.count { $0 != nil } } }
 
     @_spi(Internal) public func write(_ text: String) { try? inPipe.fileHandleForWriting.write(contentsOf: Data(text.utf8)) }
 
