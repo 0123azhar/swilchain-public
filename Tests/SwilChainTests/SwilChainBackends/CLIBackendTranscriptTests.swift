@@ -198,6 +198,35 @@ final class CLIBackendTranscriptTests: Base {
         XCTAssertEqual(r.error, "timeout")
     }
 
+    // Codex reports every lost connection as an `error` and connects again by itself. A turn that it then finished had failed for us, and
+    // because the message names a broken stream, the whole turn was run once more: its edits and its tokens twice. Both transcripts are
+    // what Codex 0.169.0 wrote when a local stand-in for its service broke the connection.
+    func testACodexTurnThatRecoveredALostConnectionIsNotAFailure() throws {
+        func lost(_ n: Int, of max: Int) -> JSON {
+            ["type": "error", "message": "Reconnecting... \(n)/\(max) (stream disconnected before completion: stream closed before response.completed)"]
+        }
+        let host = FakeHost()
+        host.lines = jsonl([
+            ["type": "thread.started", "thread_id": "th-4"], ["type": "turn.started"], lost(1, of: 5), lost(2, of: 5),
+            ["type": "item.completed", "item": ["id": "item_1", "type": "agent_message", "text": "OK"]],
+            ["type": "turn.completed", "usage": ["input_tokens": 5, "cached_input_tokens": 0, "output_tokens": 1]],
+        ])
+        let r = try RetryingBackend(CodexBackend(name: "codex", host: host), host: host).run(RunSpec(prompt: "p", cwd: tmp), onSession: nil)
+        XCTAssertTrue(r.ok, r.error)
+        XCTAssertEqual([r.text, r.error], ["OK", ""])
+        XCTAssertEqual(r.usage, ["input": 5, "cached": 0, "output": 1])
+        XCTAssertEqual(host.argsSeen.count, 1, "the turn ran again")
+
+        // When it gives up, `turn.failed` says why. After several lost connections it was cut off, and a limit was not seen as one.
+        let last = "You've hit your usage limit. Try again later."
+        host.code = 1
+        host.lines = jsonl([["type": "thread.started", "thread_id": "th-5"], ["type": "turn.started"]] + (1...5).map { lost($0, of: 5) }
+            + [["type": "error", "message": J(last)], ["type": "turn.failed", "error": ["message": J(last)]]])
+        let failed = try CodexBackend(name: "codex", host: host).run(RunSpec(prompt: "p", cwd: tmp), onSession: nil)
+        XCTAssertEqual([failed.ok, failed.throttled], [false, true])
+        XCTAssertTrue(failed.error.hasPrefix(last), failed.error)
+    }
+
     // MARK: Gemini
 
     func testGeminiNewTurnSettingsPromptSessionUsageAndTools() throws {
@@ -502,6 +531,21 @@ final class CLIBackendTranscriptTests: Base {
     }
 
     // MARK: CLIStream and StreamSummary
+
+    // The run waited for the end of the CLI's output, which a program that the CLI had left in the background kept open. So a turn that
+    // had long been finished took its whole time (30 minutes, as a rule) and then failed with "timeout".
+    func testAFinishedCLIIsNotWaitedForWhenAProgramItLeftHoldsItsOutput() throws {
+        try Files.write(Files.join(tmp, "out.jsonl"), jsonl([["type": "result", "is_error": false, "result": "done", "session_id": "S",
+                                                              "usage": ["input_tokens": 2, "output_tokens": 1]]]).joined() + "\n")
+        let bin = try fakeCLI("claude", "cat \"$d/out.jsonl\"; sleep 40 & echo $! > \"$d/left\"")
+        var spec = RunSpec(prompt: "p", cwd: tmp)
+        spec.timeoutS = 25
+        let start = now(), r = try ClaudeCodeBackend(name: "claude", host: ProcessHost(bin: bin)).run(spec, onSession: nil)
+        if let left = Int32(Files.read(Files.join(tmp, "left"))?.trimmed ?? "") { kill(left, SIGKILL) }
+        XCTAssertTrue(r.ok, r.error)
+        XCTAssertEqual(r.text, "done")
+        XCTAssertLessThan(now() - start, 20)
+    }
 
     func testCLIStreamReportsLaunchFailureExitCodeStderrAndStopsOnAThrowingHandler() throws {
         let none = try CLIStream.run(["/nonexistent/cli"], stdin: "", cwd: tmp, timeoutS: 5, env: [:], activity: nil, isCancelled: { false }) { _ in }

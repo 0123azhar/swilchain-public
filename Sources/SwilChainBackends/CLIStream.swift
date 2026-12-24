@@ -40,7 +40,7 @@ public enum CLIStream: Sendable {
         Thread.detachNewThread { p.write(stdin); p.closeInput() }
         activity?("▶︎ started \((args.first as NSString?)?.lastPathComponent ?? "")")
         let deadline = now() + timeoutS
-        var why = "", waited = false, closed: Double?
+        var why = "", waited = false, closed: Double?, ended: Double?
         defer { if !waited { p.terminate(); _ = p.wait(timeout: 15) } }   // a throwing line handler must not leave the CLI running
         loop: while true {
             switch p.next(timeout: 1) {
@@ -51,7 +51,10 @@ public enum CLIStream: Sendable {
             case .line(let l):
                 if let log = activity, let a = StreamSummary.line(l, hostServer: hostServer) { log(a) }
                 try onLine(l)
-            case .timeout: break
+            case .timeout:                                     // it has ended, and a program that it left keeps its output open: 5 seconds
+                if p.isRunning { break }
+                ended = ended ?? now()
+                if now() > ended! + 5 { break loop }
             }
             if now() > deadline { why = "timeout" } else if try isCancelled() || Blocking.isCancelled() { why = "cancelled" }
             if !why.isEmpty {

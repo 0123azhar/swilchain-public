@@ -82,8 +82,11 @@ public struct CodexBackend: SyncAgentBackend {
                 let u = m["usage"]
                 let cached = u["cached_input_tokens"].optInt
                 res.setUsage(input: u["input_tokens"].optInt.map { $0 - (cached ?? 0) }, cached: cached, output: u["output_tokens"].optInt)
+                errs = []                                      // Codex got over them: it reports each lost connection and connects again
             case "turn.failed", "error":
-                if case .object = m["error"] { errs.append(m["error"]["message"].description) } else { errs.append(m["message"].str ?? m.dump()) }
+                let said: String
+                if case .object = m["error"] { said = m["error"]["message"].description } else { said = m["message"].str ?? m.dump() }
+                errs.insert(said, at: m["type"].s == "turn.failed" ? 0 : errs.count)     // what ended the turn first: the text is cut below
             case "item.started":
                 let it = m["item"], t = it["type"].s
                 if !["agent_message", "reasoning", "todo_list"].contains(t) {
