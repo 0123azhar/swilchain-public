@@ -40,7 +40,7 @@ public actor MCPClient {
     /// FileHandle delivers stdout on its own thread, even while the client is idle. Only the current request keeps a reply.
     private final class Inbox: @unchecked Sendable {  // unchecked: condition protects all fields, including partial lines
         private let condition = NSCondition()  // thread-bound: pipe callbacks wake the dedicated process executor
-        private var buffer = Data(), waiting: Int?, reply: JSON?, closed = false
+        private var lines = LineCutter(), waiting: Int?, reply: JSON?, closed = false
         var hasClosed: Bool { condition.withLock { closed } }
 
         func expect(_ id: Int) {
@@ -54,20 +54,16 @@ public actor MCPClient {
             condition.lock()
             defer { condition.unlock() }
             closed = data.isEmpty
-            buffer.append(data)
-            while let end = buffer.firstIndex(of: 10) {
-                let line = buffer[..<end]
-                if let message = JSON.parse(String(decoding: line, as: UTF8.self)), let id = message["id"].optInt, id == waiting,
+            for line in lines.add(data) {
+                if let message = JSON.parse(line), let id = message["id"].optInt, id == waiting,
                    message["method"].isNull {                    // a request of the server's own may reuse the number
                     reply = message
                 }
-                buffer.removeSubrange(...end)
             }
             condition.signal()
         }
 
-        func take(label: String, method: String, timeout: Double) throws -> JSON {
-            let deadline = Date().addingTimeInterval(timeout)
+        func take(label: String, method: String, timeout: Double, by deadline: Date) throws -> JSON {
             condition.lock()
             defer { waiting = nil; reply = nil; condition.unlock() }
             while reply == nil {
@@ -121,8 +117,10 @@ public actor MCPClient {
         Sh.command(p, exe, args, env: env.map { ProcessInfo.processInfo.environment.merging($0) { $1 } })
         p.standardInput = inPipe
         p.standardOutput = outPipe
-        // A write to a server that has exited fails with EPIPE instead of raising SIGPIPE, which would end this process.
+        // A write to a server that has exited fails with EPIPE instead of raising SIGPIPE, which would end this process. One to a server
+        // that does not read returns, so that `write` can give up at the request's timeout.
         _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETFL, O_NONBLOCK)
         p.standardError = FileHandle.nullDevice
         let reader = Inbox()
         outPipe.fileHandleForReading.readabilityHandler = { fh in
@@ -140,7 +138,7 @@ public actor MCPClient {
         reset()
         do {
             _ = try result(send("initialize", Self.initialize(clientName), timeout: 30))
-            try write(Self.initialized)
+            try write(Self.initialized, "notifications/initialized", timeout: 30, by: Date().addingTimeInterval(30))
         } catch {
             stop()                                                  // it did not initialize: it is not to be used
             throw error
@@ -171,19 +169,33 @@ public actor MCPClient {
                 throw SwilError.value("\(label) did not answer \(method) within \(Int(timeout))s")
             }
         }
+        let deadline = Date().addingTimeInterval(timeout)
         inbox.expect(id)
-        try write(msg)
-        do { return try inbox.take(label: label, method: method, timeout: timeout) } catch {
+        try write(msg, method, timeout: timeout, by: deadline)
+        do { return try inbox.take(label: label, method: method, timeout: timeout, by: deadline) } catch {
             if inbox.hasClosed { stop() }                           // it answers no more, even if it runs on
             throw error
         }
     }
 
-    /// One line to the stdio server. A server that reads no more has stopped, even if it runs on.
-    private func write(_ msg: JSON) throws {
-        do { try input?.write(contentsOf: Data((msg.dump() + "\n").utf8)) } catch {
+    /// One line to the stdio server. A server that reads no more has stopped, even if it runs on. So has one that did not read the whole
+    /// line before the deadline: it has a part of it, and would take the next request for the rest.
+    private func write(_ msg: JSON, _ method: String, timeout: Double, by deadline: Date) throws {
+        guard let input else { return }
+        let line = Data((msg.dump() + "\n").utf8), pipe = input.fileDescriptor
+        var sent = 0
+        while sent < line.count {
+            let n = line.withUnsafeBytes { Darwin.write(pipe, $0.baseAddress! + sent, $0.count - sent) }, why = errno
+            if n >= 0 { sent += n; continue }
+            if why == EINTR { continue }
+            let left = deadline.timeIntervalSinceNow
+            if why == EAGAIN, left > 0 {
+                var room = pollfd(fd: pipe, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&room, 1, Int32(min(left, 3600) * 1000) + 1)
+                continue
+            }
             stop()
-            throw SwilError.value("\(label)'s MCP server stopped")
+            throw SwilError.value(why == EAGAIN ? "\(label) did not answer \(method) within \(Int(timeout))s" : "\(label)'s MCP server stopped")
         }
     }
 
