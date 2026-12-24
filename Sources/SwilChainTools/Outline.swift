@@ -78,6 +78,7 @@ struct Outline {
 
     private static let name = #"\s+\(?`?([^\s\w(`]+|[^\s(:<{=,;?!`]+)"#
     private static let swift = Rx(#"^(?:(init|deinit|subscript)\b|(actor|class|struct|enum|extension|protocol|func|var|let|typealias|associatedtype|macro|precedencegroup|operator)\#(name))"#)
+    private static let enumCase = Rx(#"^case\s+`?(\w+)"#), moreCases = Rx(#",\s*`?(\w+)"#)
     private static let js = Rx(#"^(?:(class|interface|enum|namespace|module|type|function|const|let|var)\b\s*\*?\s*([\w$.]+|"+)|(global)\s*\{)"#)
     private static let member = Rx(#"^\*?\s*(#?[\w$]+)\s*[?!]?\s*(.?)"#)
     private static let python = Rx(#"^\s*(?:async\s+)?(class|def)\s+(\w+)"#), pythonValue = Rx(#"^(\w+)\s*(?::[^=]*)?=(?!=)"#)
@@ -125,10 +126,12 @@ struct Outline {
 
     private var indented: Bool { language == .python || language == .gdscript }
 
+    private func swift(_ s: String) -> (kind: String, name: String)? { Self.swift.first(s).map { $0[1].isEmpty ? ($0[2], $0[3]) : ($0[1], $0[1]) } }
+
     private func declaration(_ l: Int, _ at: Int, in kind: String) -> (kind: String, name: String)? {
         let s = String(decoding: code[l].utf8.dropFirst(at), as: UTF8.self)
         switch language {
-        case .swift: return Self.swift.first(s).map { $0[1].isEmpty ? ($0[2], $0[3]) : ($0[1], $0[1]) }
+        case .swift: return kind == "enum" ? Self.enumCase.first(s).map { ("case", $0[1]) } ?? swift(s) : swift(s)
         case .js:
             if let m = Self.js.first(s) {
                 if m[1].isEmpty { return (m[3], m[3]) }
@@ -152,7 +155,7 @@ struct Outline {
             guard !blank(l), l == 0 || !inString[l - 1], depth[l] == (indented ? 0 : around.map { $0.depth + 1 } ?? 0),
                   let d = declaration(l, at, in: around?.item.kind ?? "") else { l += 1; continue }
             let end = indented ? endByIndent(l) : endByBrackets(l), value = Self.values.contains(d.kind)
-            let names = [d.name] + (value && !indented && d.kind != "field" ? alsoNamed(l...end) : [])
+            let names = [d.name] + (value && !indented && d.kind != "field" ? alsoNamed(l...end, Self.more) : d.kind == "case" ? alsoNamed(l...end, Self.moreCases) : [])
             let item = Item(kind: d.kind, names: names, owner: around?.item.paths.first ?? "", depth: open.count, lines: l + 1...end + 1, head: head(l...end, value: value, at, kept))
             items.append(item)
             if Self.containers.contains(d.kind), open.count < Self.maxNesting { open.append((item, depth[l])); l += 1 } else { l = end + 1 }
@@ -162,9 +165,9 @@ struct Outline {
     private func blank(_ l: Int) -> Bool { code[l].allSatisfy(\.isWhitespace) }
 
     /// A line that ends like this has a next one: a comma, or an operator with a space before it. `Int?` and `Set<Int>` are complete.
-    private static let unfinished = Rx(#"(?:[=,:+]|->|&&|\|\||(?:^|\s)(?!/>)[-+*/%=<>&|^~?!.]+|\b(?:as[?!]?|is|in|try[?!]?|await|new|typeof|instanceof|extends|implements))$"#)
+    private static let unfinished = Rx(#"(?:[=,:]|(?<!\+)\+|->|&&|\|\||(?:^|\s)(?!/>|--$|\+\+$)[-+*/%=<>&|^~?!.]+|\b(?:as[?!]?|is|in|try[?!]?|await|new|typeof|instanceof|extends|implements))$"#)
     private static let goesOnSwift = Rx(#"^(?:[{.,=?:+]|->|&&|\|\||[-*/%<>&|^~!]+\s|(?:where|throws|async|rethrows|as[?!]?|is|else)\b)"#)
-    private static let goesOn = Rx(#"^(?:[{.,=?:+|&%^>-]|[*/<]\s|(?:extends|implements|instanceof|in|as|satisfies)\s)"#)
+    private static let goesOn = Rx(#"^(?!\+\+|--)(?:[{.,=?:+|&%^>-]|[*/<]\s|(?:extends|implements|instanceof|in|as|satisfies)\s)"#)
     private static let isOperator = Rx(#"\boperator\s"#)
 
     /// The first line after which every bracket is closed again and nothing goes on: neither this line nor the next one says so.
@@ -195,13 +198,13 @@ struct Outline {
         return last
     }
 
-    /// `b` in `let a = 1, b = 2`.
-    private func alsoNamed(_ r: ClosedRange<Int>) -> [String] {
+    /// `b` in `let a = 1, b = 2` and in `case a, b`.
+    private func alsoNamed(_ r: ClosedRange<Int>, _ more: Rx) -> [String] {
         var d = 0, flat = ""
         for c in code[r].joined(separator: " ").unicodeScalars {
             if "{([".unicodeScalars.contains(c) { d += 1 } else if "})]".unicodeScalars.contains(c) { d -= 1 } else if d == 0 { flat.unicodeScalars.append(c) }
         }
-        return Self.more.all(flat).map { $0[1] }
+        return more.all(flat).map { $0[1] }
     }
 
     /// The declaration as it is written, without its body, on one line. Of a value only the first line.
@@ -259,7 +262,11 @@ struct Outline {
         func hits(_ same: (String, String) -> Bool) -> [Item] {
             items.filter { i in i.names.contains { same($0, s) } || i.paths.contains { p in same(p, s) || same(String(p.suffix(s.count + 1)), "." + s) } }
         }
-        let exact = hits(==)
+        var exact = hits(==)
+        if exact.isEmpty, let dot = s.lastIndex(of: "."), case let type = s[..<dot], case let member = Rx("\\b" + NSRegularExpression.escapedPattern(for: String(s[s.index(after: dot)...])) + "\\b") {
+            // What a type on one line holds has no row of its own.
+            exact = items.filter { i in i.lines.count == 1 && Self.containers.contains(i.kind) && i.paths.contains { $0 == type || $0.hasSuffix("." + type) } && member.test(code[i.lines.lowerBound - 1]) }
+        }
         return exact.isEmpty ? (hits { $0.caseInsensitiveCompare($1) == .orderedSame }, false) : (exact, true)
     }
 
@@ -315,7 +322,7 @@ private struct Blanked {
         let hash = language == .python || language == .gdscript
         while i < t.count {
             let start = i, b = t[i]
-            if hash ? b == UInt8(ascii: "#") : has("//", i) {
+            if hash ? b == UInt8(ascii: "#") : has("//", i) && !isAddress(i) {
                 while i < t.count, t[i] != 10 { i += 1 }
                 blank(start, i)
             } else if !hash, has("/*", i) {
@@ -336,6 +343,9 @@ private struct Blanked {
             }
         }
     }
+
+    /// `https://x.y` in the text of a page.
+    private func isAddress(_ i: Int) -> Bool { language == .js && i > 1 && t[i - 1] == UInt8(ascii: ":") && isalpha(Int32(t[i - 2])) != 0 && at(i + 2) > 32 }
 
     private mutating func blank(_ a: Int, _ b: Int, _ with: UInt8 = 32) { for k in a..<b where t[k] != 10 { out[k] = with } }
 
@@ -367,7 +377,9 @@ private struct Blanked {
             } else if nesting < 32, tick, t[k] == UInt8(ascii: "$"), at(k + 1) == UInt8(ascii: "{") {
                 k = inserted(k + 2, UInt8(ascii: "{"), UInt8(ascii: "}"), nesting + 1)
             } else {
-                k += escape && at(k + 1 + hashes) != 10 ? 2 + hashes : 1
+                let next = at(k + 1 + hashes)
+                if escape, language != .swift, next == 13, at(k + 2) == 10 { k += 1 }          // a backslash takes the line's end into the string
+                k += escape && (next != 10 || language != .swift) ? 2 + hashes : 1
             }
         }
         if long || tick { return t.count }
@@ -386,7 +398,7 @@ private struct Blanked {
         return k
     }
 
-    private static let before: Set<String> = ["return", "typeof", "case", "in", "of", "do", "else", "void", "delete", "throw", "new", "yield", "await", "try"]
+    private static let before: Set<String> = ["return", "typeof", "case", "in", "of", "do", "else", "void", "delete", "throw", "new", "yield", "await", "try"], heads: Set<String> = ["if", "while", "for", "with"]
 
     /// A regular expression: a slash where a value is due, up to the next one on its line. `last` is where the code before it ends.
     private mutating func expression(_ s: Int, _ last: Int) -> Int? {
@@ -394,8 +406,15 @@ private struct Blanked {
         if language == .swift, [32, 9, 10, UInt8(ascii: ")")].contains(at(s + 1)) { return nil }          // the operator
         if last >= 0, !"(,=:[!&|?{;+-*%~^".utf8.contains(t[last]) {
             var w = last
+            let head = t[last] == UInt8(ascii: ")")                             // `if (x) /a/.test(y)`, but `(a) / b`
+            if head {
+                var d = 0
+                repeat { if out[w] == UInt8(ascii: ")") { d += 1 } else if out[w] == UInt8(ascii: "(") { d -= 1 }; w -= 1 } while d > 0 && w >= 0 && w > last - 2000
+                while w >= 0, t[w] == 32 { w -= 1 }
+            }
+            let end = w
             while w >= 0, isalpha(Int32(t[w])) != 0 { w -= 1 }
-            guard w < last, w < 0 || t[w] != UInt8(ascii: "."), Self.before.contains(String(decoding: t[(w + 1)...last], as: UTF8.self)) else { return nil }
+            guard w < end, w < 0 || t[w] != UInt8(ascii: "."), (head ? Self.heads : Self.before).contains(String(decoding: t[(w + 1)...end], as: UTF8.self)) else { return nil }
         }
         var k = s + 1, set = false
         while k < t.count, t[k] != 10 {

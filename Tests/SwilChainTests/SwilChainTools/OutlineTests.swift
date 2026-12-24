@@ -215,6 +215,24 @@ final class OutlineTests: Base {
         XCTAssertEqual(try above("d.swift", String(repeating: "// licence\n", count: 5000) + "func page() {}\n"), 4941, "the declaration itself is always in the answer")
     }
 
+    func testJavaScriptThatLooksLikeSomethingElse() throws {
+        for t in ["const s = \"it \\\n { more\"", "function f() { return <a href=\"x\">https://x.y</a> }", "function f(x) { if (x) /a{/.test(y) }", "let j = i++", "let j = i\n++k", "function f() { return (a) / b } // {"] {
+            XCTAssertEqual(try rows("x.ts", t + "\nfunction after() {}\n").last, "\(t.lines.count + 1) function after()", t)
+        }
+        XCTAssertEqual(try rows("x.py", "s = 'it (\\\n more'\ndef after(): pass\n").last, "3 def after(): pass")
+        XCTAssertEqual(try rows("y.swift", "enum A { case b, c }\nlet a = f(x) / 2\nfunc after() {}").count, 3)
+    }
+
+    func testEnumCases() throws {
+        let t = "enum Op: String {\n    /// Plus.\n    case add, sub(a: Int, b: Int)\n    indirect case `in`(Op),\n        out = \"o\"\n    func eval() { switch self { case .add: break } }\n}\nenum Size { case small, large }\n"
+        XCTAssertEqual(try rows("Op.swift", t), ["1-7 enum Op: String", "  3 case add, sub(a: Int, b: Int)", "  4-5 indirect case `in`(Op), out = \"o\"", "  6 func eval()", "8 enum Size"])
+        for (name, first) in [("Op.add", "Op.swift:3 "), ("Op.sub", "Op.swift:3 "), ("Op.in", "Op.swift:4-5 "), ("out", "Op.swift:4-5 "), ("Size.large", "Op.swift:8 ")] {
+            XCTAssertEqual(try outline("Op.swift", t, symbol: name).first?.hasPrefix("OK: " + first), true, name)
+        }
+        XCTAssertEqual(try outline("Op.swift", t, symbol: "Op.b"), ["FAIL: Op has no b in Op.swift; it has add, sub, in, out, eval"])
+        XCTAssertEqual(try outline("Op.swift", t, symbol: "Size.all").first?.hasPrefix("FAIL"), true)
+    }
+
     func testMarkdownFences() throws {
         XCTAssertEqual(try rows("f.md", """
         # A
@@ -287,7 +305,7 @@ final class OutlineTests: Base {
     func testNoTextIsTooStrange() throws {
         for (k, t) in ["", "}", "}}}\nfunc a() {", "func", "func a(", "\"", "\"\"\"", "#\"", "/*", "let a = \"\\(", String(repeating: "\"\\(", count: 60_000),
                        String(repeating: "{", count: 200_000), String(repeating: "func a() {\n", count: 20_000), "func a() {}\r\nfunc b() {}\r\n", "struct 🏠 { let 🚪 = 1 }",
-                       String(repeating: "#", count: 60_000), String(repeating: ",/[", count: 60_000), String(repeating: "'", count: 60_001), "func a() {\n/*\n\r", "let a = \"\"\"\n\r",
+                       String(repeating: "#", count: 60_000), String(repeating: ",/[", count: 60_000), String(repeating: ")/", count: 60_000), String(repeating: "a\\\n'", count: 30_000), String(repeating: "'", count: 60_001), "func a() {\n/*\n\r", "let a = \"\"\"\n\r",
                        String(repeating: "@a(", count: 60_000), String(repeating: "public ", count: 60_000), "# a" + String(repeating: " ", count: 60_000) + "b"].enumerated() {
             let started = Date()
             _ = try outline("s\(k).swift", t)
