@@ -45,17 +45,19 @@ public struct CodexBackend: SyncAgentBackend {
             let m = host.mcpCommand(role: role, project: spec.project, run: spec.workId, actor: "agent:\(spec.role)@\(name)")
             let envToml = m.env.sorted { $0.key < $1.key }.map { "\($0.key)=\(J($0.value).dump())" }.joined(separator: ", ")
             let server = "mcp_servers.\(try m.checkedServerName())"
+            // Codex drops a tool call after 5 minutes by itself, while a build goes on and its result is lost. A tool may take as long as the run.
+            let patience = "tool_timeout_sec=\(Int(min(max(1, spec.timeoutS), 86400)))"
             opts += ["-c", "\(server).command=\(J(m.command).dump())", "-c", "\(server).args=\(J(m.args).dump())",
                      "-c", "\(server).env={\(envToml)}",
                      // exec has nobody to answer approval prompts; the host's server already limits tools per role and audits each call
-                     "-c", "\(server).default_tools_approval_mode=\"approve\""]
+                     "-c", "\(server).default_tools_approval_mode=\"approve\"", "-c", "\(server).\(patience)"]
             for x in host.extraMCPServers() where "mcp_servers.\(x["id"].s)" != server {   // the host's own server keeps its name
                 let k = "mcp_servers.\(x["id"].s)"
                 if !x["url"].s.isEmpty { opts += ["-c", "\(k).url=\(x["url"].dump())"] }
                 else { opts += ["-c", "\(k).command=\(x["command"].dump())", "-c", "\(k).args=\(x["args"].dump())"] }
                 let env = x["env"].obj.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.dump())" }.joined(separator: ", ")
                 if !env.isEmpty { opts += ["-c", "\(k).env={\(env)}"] }
-                opts += ["-c", "\(k).default_tools_approval_mode=\"approve\""]
+                opts += ["-c", "\(k).default_tools_approval_mode=\"approve\"", "-c", "\(k).\(patience)"]
             }
         }
         if !spec.persist { opts.append("--ephemeral") }       // no session file (probes); such a run cannot be resumed

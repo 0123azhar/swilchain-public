@@ -128,7 +128,7 @@ final class CLIBackendTranscriptTests: Base {
         XCTAssertEqual(value(a, after: "-m"), "m-std")
         XCTAssertEqual(Array(a.suffix(5)), ["-C", tmp, "-s", "read-only", "-"])
         for opt in [#"model_reasoning_effort="low""#, "features.apps=false", #"mcp_servers.studio.command="srv""#,
-                    #"mcp_servers.studio.args=["engineer"]"#, "mcp_servers.studio.env={}", #"mcp_servers.studio.default_tools_approval_mode="approve""#,
+                    #"mcp_servers.studio.args=["engineer"]"#, "mcp_servers.studio.env={}", "mcp_servers.studio.tool_timeout_sec=1800", "mcp_servers.docs.tool_timeout_sec=1800", #"mcp_servers.studio.default_tools_approval_mode="approve""#,
                     #"mcp_servers.docs.url="http://127.0.0.1:9/mcp""#, #"mcp_servers.docs.default_tools_approval_mode="approve""#,
                     #"mcp_servers.local.command="x""#, #"mcp_servers.local.args=["--y"]"#, #"mcp_servers.local.env={A="1", B="2"}"#] {
             XCTAssertTrue(a.contains(opt), opt)
