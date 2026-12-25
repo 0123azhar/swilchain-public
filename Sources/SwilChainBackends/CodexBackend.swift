@@ -53,11 +53,15 @@ public struct CodexBackend: SyncAgentBackend {
                      // own tools; an extra server keeps Codex's limit, or one that never answers would use up the run.
                      "-c", "\(server).tool_timeout_sec=\(Int(min(max(1, spec.timeoutS), 86400)))"]
             for x in host.extraMCPServers() where "mcp_servers.\(x["id"].s)" != server {   // the host's own server keeps its name
-                let k = "mcp_servers.\(x["id"].s)"
-                if !x["url"].s.isEmpty { opts += ["-c", "\(k).url=\(x["url"].dump())"] }
-                else { opts += ["-c", "\(k).command=\(x["command"].dump())", "-c", "\(k).args=\(x["args"].dump())"] }
-                let env = x["env"].obj.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.dump())" }.joined(separator: ", ")
+                let k = "mcp_servers.\(x["id"].s)", secrets = try ServerSecrets(x)
+                if !x["url"].s.isEmpty {
+                    opts += ["-c", "\(k).url=\(x["url"].dump())"]
+                    let headers = secrets.headers.map { "\(J($0.header).dump())=\(J($0.name).dump())" }.joined(separator: ", ")
+                    if !headers.isEmpty { opts += ["-c", "\(k).env_http_headers={\(headers)}"] }
+                } else { opts += ["-c", "\(k).command=\(x["command"].dump())", "-c", "\(k).args=\(x["args"].dump())"] }
+                let env = x["env"].obj.filter { !secrets.env.contains($0.key) }.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.dump())" }.joined(separator: ", ")
                 if !env.isEmpty { opts += ["-c", "\(k).env={\(env)}"] }
+                if x["url"].s.isEmpty, !secrets.env.isEmpty { opts += ["-c", "\(k).env_vars=\(J(secrets.env).dump())"] }
                 opts += ["-c", "\(k).default_tools_approval_mode=\"approve\""]
             }
         }

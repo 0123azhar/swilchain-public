@@ -85,6 +85,29 @@ public struct MCPLaunch: Sendable {
     static let serverNameRx = Rx(#"\A[a-z0-9][a-z0-9-]{0,31}\z"#)
 }
 
+/// What an extra tool server gets in secret. The host puts the values into the environment of the CLI; only their names are written into its
+/// arguments and settings, because every process of the Mac can read arguments.
+struct ServerSecrets {
+    let env: [String], headers: [(header: String, name: String)]
+
+    init(_ x: JSON) throws {
+        env = x["envFrom"].arr.map(\.s)
+        headers = x["headersFrom"].obj.sorted { $0.key < $1.key }.map { ($0.key, $0.value.s) }
+        guard (env + headers.map(\.name)).allSatisfy({ Self.nameRx.test($0) }) else {
+            throw SwilError.value("MCP server \(x["id"].dump()): envFrom and headersFrom take names of environment variables, not values")
+        }
+    }
+    static let nameRx = Rx(#"\A[A-Za-z_][A-Za-z0-9_]*\z"#)
+
+    /// `entry` with references that Claude Code and Gemini CLI replace by the values when they start the server.
+    func added(to entry: JSON) -> JSON {
+        var e = entry
+        for n in env where e["url"].s.isEmpty { e["env"][n] = J("${\(n)}") }
+        for h in headers where !e["url"].s.isEmpty { e["headers"][h.header] = J("${\(h.name)}") }
+        return e
+    }
+}
+
 /// Supplies live settings, process execution and observations to CLI backends.
 public protocol BackendHost: AnyObject, Sendable {
     /// Path of the CLI for `backend`, "" when it is not installed.
@@ -95,7 +118,9 @@ public protocol BackendHost: AnyObject, Sendable {
     func nativeTools(_ spec: RunSpec) -> Set<String>
     /// How the CLI launches the host's tool server for `role`.
     func mcpCommand(role: String, project: String, run: Int?, actor: String) -> MCPLaunch
-    /// Further tool servers: {id, url} (HTTP) or {id, command, args, env} (stdio).
+    /// Further tool servers: {id, url, headersFrom} (HTTP) or {id, command, args, env, envFrom} (stdio). `env` can be read by every process of the
+    /// Mac. A secret goes into the environment of the CLI's process (`stream`) and is named here: `envFrom` lists variables that the server gets,
+    /// `headersFrom` says for a header which variable holds its whole value.
     func extraMCPServers() -> [JSON]
     /// Returns whether the identified run should stop.
     func isCancelled(_ run: Int?) throws -> Bool

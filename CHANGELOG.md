@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- A further tool server can need a secret. `BackendHost.extraMCPServers()` takes `headersFrom` for an HTTP server and `envFrom` for a stdio server:
+  names of environment variables that the host gives to the CLI. Claude Code, Codex and Gemini CLI put the values in when they start the server, so
+  no secret stands in their arguments, which every process can read. A value in place of a name is refused before the CLI starts.
+
 ### Changed
 
 - `scripts/check.sh all --if-new` does not repeat the checks for committed files that passed on this Mac with the same Xcode. `release.sh`
