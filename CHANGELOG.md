@@ -1,6 +1,8 @@
 # SwilChain changelog
 
-## Unreleased
+## 0.4.7
+
+An extra tool server can need a secret, and the secret stays out of the command line.
 
 ### Added
 
