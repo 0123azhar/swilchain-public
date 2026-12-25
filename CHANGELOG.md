@@ -1,5 +1,18 @@
 # SwilChain changelog
 
+## 0.4.8
+
+A tool server ends with the client that started it.
+
+### Added
+
+- `MCPClient.close()` ends the stdio server that the client started. `reset()` only forgets what was listed.
+
+### Fixed
+
+- A stdio server went on until the host ended when its `MCPClient` was released, for instance one process for each check of a connection. It ends with
+  its client now. Tools from `remoteTools` hold their client, so a server that is in use stays.
+
 ## 0.4.7
 
 An extra tool server can need a secret, and the secret stays out of the command line.

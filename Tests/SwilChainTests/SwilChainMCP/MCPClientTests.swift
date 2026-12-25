@@ -53,6 +53,44 @@ final class MCPClientTests: Base {
         XCTAssertEqual(got.s, folder.utf8.map { String(format: "%02x", $0) }.joined())
     }
 
+    /// A peer that answers each request with its process id. It ignores the end of its input, as a server that waits for something else does.
+    private static let staying = """
+    import json, os, sys, time
+    for line in sys.stdin:
+        m = json.loads(line)
+        if 'id' in m: print(json.dumps({'id': m['id'], 'result': os.getpid()}), flush=True)
+    time.sleep(60)
+    """
+    private func staying() -> MCPClient { MCPClient("local", client: "test") { ("/usr/bin/python3", ["-u", "-c", Self.staying], nil) } }
+    private func ends(_ pid: Int) async throws -> Bool {
+        for _ in 0..<200 where kill(Int32(pid), 0) == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        return kill(Int32(pid), 0) != 0
+    }
+
+    func testCloseEndsTheServerAndTheNextRequestStartsAnother() async throws {
+        let client = staying(), first = try await client.request("pid").int
+        await client.reset()
+        let same = try await client.request("pid").int
+        XCTAssertEqual(first, same, "reset keeps the server")
+        await client.close()
+        let gone = try await ends(first)
+        XCTAssertTrue(gone)
+        let second = try await client.request("pid").int
+        XCTAssertNotEqual(second, first)
+        await client.close()
+        await client.close()                                                  // nothing left to end
+    }
+
+    /// A client that nobody holds any more cannot be asked again, so its server would run until the host ends.
+    func testAServerEndsWithItsClient() async throws {
+        var client: MCPClient? = staying()
+        let pid = try await client!.request("pid").int
+        XCTAssertEqual(kill(Int32(pid), 0), 0)
+        client = nil
+        let gone = try await ends(pid)
+        XCTAssertTrue(gone)
+    }
+
     /// A transport serving `pages` by cursor ("" for the first), recording each tools/list request's params.
     static func paged(_ pages: Locked<[String: JSON]>, _ seen: Locked<[JSON]>) -> MCPClient.Transport {
         { msg in
