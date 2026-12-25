@@ -17,7 +17,7 @@ notes=$(awk -v h="## $version" '$0 == h { found = 1; next } /^## / { if (found) 
 [ -n "$(tr -d '[:space:]' <<< "$notes")" ] || fail "CHANGELOG.md has no '## $version' section"
 gh auth status > /dev/null 2>&1 || fail "gh is not signed in (gh auth login)"
 
-scripts/check.sh all || fail "$version is not released"
+scripts/check.sh all --if-new || fail "$version is not released"
 git tag -a "$version" -m "SwilChain $version" "$commit"
 git push -q origin "refs/tags/$version" || { git tag -d "$version" > /dev/null; fail "could not push the tag; nothing is released"; }
 gh release create "$version" --verify-tag --title "SwilChain $version" --notes "$notes" > /dev/null \

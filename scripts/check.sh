@@ -3,7 +3,8 @@
 # Each check prints one OK/FAIL line and at most 20 more, and exits non-zero on FAIL. Full logs stay in $CHECK_LOGS
 # (default .build/checks). A failure with a location prints as `file:line: error: …`, which terminals and editors link.
 #
-#   all                                 every check that a merge into main and a release need, one line each
+#   all [--if-new]                      every check that a merge into main and a release need, one line each; with --if-new
+#                                       not again for committed files that passed on this Mac with the same Xcode
 #   toolchain                           record the OS, Xcode, Swift and SDK versions
 #   test [swift test arguments]         build with warnings as errors, then run XCTest; name each failed test with its first
 #                                       assertion, or the test that crashed; with --sanitize=thread, applies
@@ -281,8 +282,19 @@ step() {
 # most runs (one failed 1 run in 7, another 1 in 150), so a single run proves little.
 INTERLEAVED='AgentStreamTests|ToolAgentMiddlewareTests/testCancellingATurn|ExamplesTests/testShowEndsACancelledTurn|InterruptionTests/testCancell|Capture[A-Za-z]+Tests'
 
+# What a run of `all` was about: these files, the release that the API is compared with, this macOS and this Xcode. Nothing when
+# there are uncommitted changes, because nobody could name them afterwards.
+state() {
+    [ -z "$(git status --porcelain)" ] || return 1
+    echo "all $(git rev-parse 'HEAD^{tree}') $(git describe --tags --abbrev=0 2> /dev/null) $(sw_vers -buildVersion) $(xcodebuild -version 2> /dev/null | tail -1 | tr -d ' ')"
+}
+
 check_all() {
-    local start=$SECONDS failed=0 rev others="$LOGS/all-others.txt" pid
+    local start=$SECONDS failed=0 rev others="$LOGS/all-others.txt" pid seen before
+    seen=$(git rev-parse --path-format=absolute --git-common-dir)/checks-passed; before=$(state || true)
+    if [ "${1:-}" = --if-new ] && [ -n "$before" ] && grep -qxF "$before" "$seen" 2> /dev/null; then
+        echo "OK: all checks passed before for exactly the files of $(git rev-parse --short HEAD)"; return 0
+    fi
     rev=$(git rev-parse --short HEAD); [ -z "$(git status --porcelain)" ] || rev+=" + uncommitted changes"
     check_toolchain
     # These three have their own build folders, so they run beside the tests: in a process group of their own, which ctrl-c ends too.
@@ -302,13 +314,14 @@ check_all() {
     wait $pid || failed=1
     trap - INT TERM
     cat "$others"
+    if [ $failed = 0 ] && [ -n "$before" ] && [ "$(state)" = "$before" ]; then echo "$before" >> "$seen"; fi     # nothing changed while it ran
     if [ $failed = 0 ]; then echo "OK: all checks passed for $rev in $((SECONDS - start)) s"; return 0; fi
     echo "FAIL: not all checks passed for $rev"; return 1
 }
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case $cmd in
-    all) check_all ;;
+    all) check_all "$@" ;;
     toolchain) check_toolchain ;;
     test) check_test "$@" ;;
     require) check_require "$@" ;;

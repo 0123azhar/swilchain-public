@@ -1,5 +1,12 @@
 # SwilChain changelog
 
+## Unreleased
+
+### Changed
+
+- `scripts/check.sh all --if-new` does not repeat the checks for committed files that passed on this Mac with the same Xcode. `release.sh`
+  uses it, so a merge and the release after it need one run.
+
 ## 0.4.6
 
 Long builds and test runs that Codex starts keep their results.

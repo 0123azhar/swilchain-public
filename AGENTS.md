@@ -9,7 +9,8 @@ Read this first. It holds what earlier sessions had to find out, so that you nee
   declarations with their lines, and `studio outline Sources` every file with its types. The `studio` command is part of
   [Game Studio](https://github.com/0123azhar/azarga): `~/Applications/Game Studio.app/Contents/MacOS/studio`. The outline of this repository is an
   eighth of its source.
-- `studio edit FILE` changes a file by exact lines from stdin, and `studio handoff` shows what the last session left. Azarga's
+- `studio edit` changes files by exact lines from stdin, several at once and all or nothing. `studio handoff` shows what the last session
+  left, and `studio session --search TEXT` how an earlier one did something. `studio scratch` is a throwaway studio to try things in. Azarga's
   [AGENTS.md](https://github.com/0123azhar/azarga/blob/main/AGENTS.md) names the rest, instead of helper scripts of your own.
 - Without it: `grep -nE "^\s*(@\S+ )*((public|private|static|final) )*(func|struct|class|enum|protocol|extension) " FILE`, then `sed -n 40,80p FILE`.
 - Every file begins with one or two lines that say what it is for: `head -2 Sources/*/*.swift`.
@@ -29,7 +30,7 @@ Read this first. It holds what earlier sessions had to find out, so that you nee
 ```sh
 swift test -Xswiftc -warnings-as-errors --filter OutlineTests   # while you work: the flags of the check, so nothing is compiled twice
 scripts/check.sh test                                           # every test
-scripts/check.sh all                                            # before a merge: several minutes, so run it in the background, output to a file
+scripts/check.sh all --if-new                                   # before a merge: several minutes, so run it in the background, output to a file
 ```
 
 A check prints one `OK:` or `FAIL:` line and names each failed test with its place. Logs are in `.build/checks`.
@@ -38,7 +39,7 @@ A check prints one `OK:` or `FAIL:` line and names each failed test with its pla
    `studio red "swift test --filter OutlineTests"` does that and puts your files back; `--base main` for a whole branch.
 2. Record the change under "Unreleased" in [CHANGELOG.md](CHANGELOG.md).
 3. Branch, push, pull request, review, merge. Then `scripts/release.sh X.Y.Z` on `main`, once the changelog and the README name that version. It runs
-   every check again and makes the tag. A pushed tag is never moved.
+   every check that has not passed on exactly these files, and makes the tag. A pushed tag is never moved.
 4. azarga pins a release. To try both together before one: `SWILCHAIN_PATH=<this folder> swift test` in `azarga/studio/app`, or its `check.sh local`.
 
 ## Traps
