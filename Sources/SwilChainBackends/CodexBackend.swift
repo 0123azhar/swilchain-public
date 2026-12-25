@@ -48,7 +48,10 @@ public struct CodexBackend: SyncAgentBackend {
             opts += ["-c", "\(server).command=\(J(m.command).dump())", "-c", "\(server).args=\(J(m.args).dump())",
                      "-c", "\(server).env={\(envToml)}",
                      // exec has nobody to answer approval prompts; the host's server already limits tools per role and audits each call
-                     "-c", "\(server).default_tools_approval_mode=\"approve\""]
+                     "-c", "\(server).default_tools_approval_mode=\"approve\"",
+                     // Codex drops a tool call after 5 minutes by itself, while the host's build goes on and its result is lost. The host ends its
+                     // own tools; an extra server keeps Codex's limit, or one that never answers would use up the run.
+                     "-c", "\(server).tool_timeout_sec=\(Int(min(max(1, spec.timeoutS), 86400)))"]
             for x in host.extraMCPServers() where "mcp_servers.\(x["id"].s)" != server {   // the host's own server keeps its name
                 let k = "mcp_servers.\(x["id"].s)"
                 if !x["url"].s.isEmpty { opts += ["-c", "\(k).url=\(x["url"].dump())"] }

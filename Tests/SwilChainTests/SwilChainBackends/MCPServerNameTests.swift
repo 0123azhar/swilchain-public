@@ -88,7 +88,7 @@ final class MCPServerNameTests: Base {
             XCTAssertTrue(r.ok, r.error)
             XCTAssertEqual(h.argsSeen[0].filter { $0.hasPrefix("mcp_servers.") }, [
                 #"mcp_servers.\#(expected).command="srv""#, #"mcp_servers.\#(expected).args=["engineer"]"#, "mcp_servers.\(expected).env={}",
-                #"mcp_servers.\#(expected).default_tools_approval_mode="approve""#,
+                #"mcp_servers.\#(expected).default_tools_approval_mode="approve""#, "mcp_servers.\(expected).tool_timeout_sec=1800",
                 #"mcp_servers.studio-docs.url="http://127.0.0.1:9/mcp""#, #"mcp_servers.studio-docs.default_tools_approval_mode="approve""#,
             ], expected)
             XCTAssertEqual(r.tools.map { $0["name"].s }, ["mcp__\(expected)__file_read", "mcp__studio-docs__studio_status"])

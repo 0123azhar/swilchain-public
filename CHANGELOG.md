@@ -1,5 +1,15 @@
 # SwilChain changelog
 
+## 0.4.6
+
+Long builds and test runs that Codex starts keep their results.
+
+### Fixed
+
+- Codex gave up on a tool of the host after 5 minutes, its own default, while the tool went on: a long build or test run ended as "timed out
+  awaiting tools/call" and its result was lost. A call of the host's own server may now take as long as the run it belongs to
+  (`RunSpec.timeoutS`). Extra servers keep the limit of Codex.
+
 ## 0.4.5
 
 Agents find their way in the code for a fraction of the tokens. In one long session on two Swift repositories, reading files to find
