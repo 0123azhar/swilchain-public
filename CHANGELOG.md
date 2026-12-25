@@ -1,6 +1,8 @@
 # SwilChain changelog
 
-## Unreleased
+## 0.4.8
+
+A tool server ends with the client that started it.
 
 ### Added
 
