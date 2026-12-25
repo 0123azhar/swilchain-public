@@ -307,13 +307,13 @@ final class OutlineTests: Base {
                        String(repeating: "{", count: 200_000), String(repeating: "func a() {\n", count: 20_000), "func a() {}\r\nfunc b() {}\r\n", "struct 🏠 { let 🚪 = 1 }",
                        String(repeating: "#", count: 60_000), String(repeating: ",/[", count: 60_000), String(repeating: ")/", count: 60_000), String(repeating: "a\\\n'", count: 30_000), String(repeating: "'", count: 60_001), "func a() {\n/*\n\r", "let a = \"\"\"\n\r",
                        String(repeating: "@a(", count: 60_000), String(repeating: "public ", count: 60_000), "# a" + String(repeating: " ", count: 60_000) + "b"].enumerated() {
-            let started = Date()
+            let started = clock()                       // the time of the processor: a busy Mac makes no text slower
             _ = try outline("s\(k).swift", t)
             _ = try outline("s\(k).swift", t, symbol: "a")
             _ = try outline("s\(k).ts", t)
             _ = try outline("s\(k).py", t)
             _ = try outline("s\(k).md", t)
-            XCTAssertLessThan(Date().timeIntervalSince(started), 5, "text \(k)")
+            XCTAssertLessThan(Double(clock() - started) / Double(CLOCKS_PER_SEC), 5, "text \(k)")
         }
         XCTAssertEqual(try outline("crlf.swift", "func a() {}\r\nfunc b() {}\r\n"), ["OK: crlf.swift: 2 declarations in 2 lines", "1 func a()", "2 func b()"])
         XCTAssertEqual(try outline("e.swift", "struct 🏠 { let 🚪 = 1 }").last, "1 struct 🏠")
