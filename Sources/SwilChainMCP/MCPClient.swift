@@ -93,7 +93,19 @@ public actor MCPClient {
         self.http = StreamableHTTP(url: url, headers: headers)
     }
 
-    /// Forget cached tools and memo (tests; a stopped server restarts by itself).
+    /// Ends the stdio server that this client started, and forgets what it listed. A later request starts another. A client that is released does
+    /// the same, but tools from `remoteTools` hold their client.
+    public func close() {
+        stop()
+        reset()
+    }
+
+    deinit {
+        if let p = proc { Sh.end(p) }
+        try? input?.close()
+    }
+
+    /// Forget cached tools and memo. The server goes on; `close` ends it.
     public func reset() {
         listedTools = nil
         cache.removeAll()
