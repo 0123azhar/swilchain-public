@@ -28,9 +28,9 @@ public struct GeminiBackend: SyncAgentBackend {
             let server = try m.checkedServerName()
             var servers: JSON = [server: ["command": J(m.command), "args": J(m.args), "env": J(m.env), "trust": true]]
             for x in host.extraMCPServers() where x["id"].s != server {          // the host's own server keeps its name
-                servers[x["id"].s] = x["url"].s.isEmpty
+                servers[x["id"].s] = try ServerSecrets(x).added(to: x["url"].s.isEmpty
                     ? ["command": x["command"], "args": x["args"], "env": x["env"], "trust": true]
-                    : ["url": x["url"], "type": "http", "trust": true]
+                    : ["url": x["url"], "type": "http", "trust": true])
             }
             settings["mcpServers"] = servers
         }

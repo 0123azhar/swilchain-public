@@ -166,6 +166,55 @@ final class MCPServerNameTests: Base {
         }
     }
 
+    // MARK: Secrets of extra servers
+
+    /// What a server needs in secret is named, never written: arguments can be read by every process of the Mac.
+    func testExtraServersTakeSecretsFromNamedVariables() throws {
+        let extra: [JSON] = [["id": "web", "url": "http://127.0.0.1:9/mcp", "headersFrom": ["Authorization": "WEB_AUTH", "X-Team": "WEB_TEAM"]],
+                             ["id": "local", "command": "x", "args": [], "env": ["MODE": "fast", "TOKEN": "old"], "envFrom": ["TOKEN"]]]
+        let c = host(nil, extra: extra)
+        c.lines = jsonl([["type": "result", "is_error": false, "result": "done", "session_id": "S1"]])
+        _ = try ClaudeCodeBackend(name: "claude", host: c).run(spec(), onSession: nil)
+        let servers = claudeConfig(c.argsSeen[0]).servers
+        XCTAssertEqual(servers["web"], ["type": "http", "url": "http://127.0.0.1:9/mcp", "headers": ["Authorization": "${WEB_AUTH}", "X-Team": "${WEB_TEAM}"]])
+        XCTAssertEqual(servers["local"], ["command": "x", "args": [], "env": ["MODE": "fast", "TOKEN": "${TOKEN}"]])
+
+        let x = host(nil, extra: extra)
+        x.lines = jsonl([["type": "thread.started", "thread_id": "th-1"], ["type": "turn.completed", "usage": [:]]])
+        _ = try CodexBackend(name: "codex", host: x).run(spec(), onSession: nil)
+        XCTAssertEqual(x.argsSeen[0].filter { $0.hasPrefix("mcp_servers.web.") || $0.hasPrefix("mcp_servers.local.") }, [
+            #"mcp_servers.web.url="http://127.0.0.1:9/mcp""#, #"mcp_servers.web.env_http_headers={"Authorization"="WEB_AUTH", "X-Team"="WEB_TEAM"}"#,
+            #"mcp_servers.web.default_tools_approval_mode="approve""#,
+            #"mcp_servers.local.command="x""#, "mcp_servers.local.args=[]", #"mcp_servers.local.env={MODE="fast"}"#,
+            #"mcp_servers.local.env_vars=["TOKEN"]"#, #"mcp_servers.local.default_tools_approval_mode="approve""#,
+        ])
+
+        let settings = try geminiSettings(host(nil, extra: extra)).1
+        XCTAssertEqual(settings?["mcpServers"]["web"], ["url": "http://127.0.0.1:9/mcp", "type": "http", "trust": true,
+                                                       "headers": ["Authorization": "${WEB_AUTH}", "X-Team": "${WEB_TEAM}"]])
+        XCTAssertEqual(settings?["mcpServers"]["local"], ["command": "x", "args": [], "env": ["MODE": "fast", "TOKEN": "${TOKEN}"], "trust": true])
+    }
+
+    /// A secret that was put where its name belongs is refused before a launch, and the error does not repeat it.
+    func testAValueInPlaceOfAVariableNameIsRefused() throws {
+        for bad in ["Bearer sk-1", "sk-1", "", "1A", "A}", "A\n"] {
+            for x: JSON in [["id": "web", "url": "http://127.0.0.1:9/mcp", "headersFrom": ["Authorization": J(bad)]],
+                            ["id": "local", "command": "x", "args": [], "env": [:], "envFrom": [J(bad)]]] {
+                let hosts = (0..<3).map { _ in host(nil, extra: [x]) }
+                let runs: [() throws -> RunResult] = [
+                    { try ClaudeCodeBackend(name: "claude", host: hosts[0]).run(self.spec(), onSession: nil) },
+                    { try CodexBackend(name: "codex", host: hosts[1]).run(self.spec(), onSession: nil) },
+                    { try GeminiBackend(name: "gemini", host: hosts[2]).run(self.spec(), onSession: nil) }]
+                for (h, run) in zip(hosts, runs) {
+                    XCTAssertThrowsError(try run()) { e in
+                        XCTAssertEqual("\(e)", "MCP server \(x["id"].dump()): envFrom and headersFrom take names of environment variables, not values")
+                    }
+                    XCTAssertTrue(h.argsSeen.isEmpty)
+                }
+            }
+        }
+    }
+
     // MARK: Activity display
 
     func claude(_ tool: String, _ input: JSON) -> String {
