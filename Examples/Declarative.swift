@@ -19,3 +19,21 @@ func makeResearcher(using model: any LLM, notes: MCPClient) async throws -> Tool
         Limits(maxSteps: 6)
     }
 }
+
+/// In an app the tools often change something on the main actor, such as the model of a view. The agent is built right there, and its tools hop back.
+@MainActor final class Cart {
+    private(set) var items: [String] = []
+    struct Item: ToolArguments { var name: String }
+
+    func agent(using model: any LLM) async throws -> ToolAgent {
+        try await ToolAgent(name: "cart", llm: model) {
+            Instructions("Put what the user asks for into the cart.")
+            TypedTool(name: "add", description: "Puts one thing into the cart") { (item: Item) in await self.add(item.name) }
+        }
+    }
+
+    private func add(_ name: String) -> String {
+        items.append(name)
+        return "OK: \(items.count) in the cart"
+    }
+}

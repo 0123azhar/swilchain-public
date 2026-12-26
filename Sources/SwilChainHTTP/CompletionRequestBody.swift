@@ -2,12 +2,42 @@ import Foundation
 @_spi(Internal) import SwilChainCore
 
 extension HTTPLLM {
-    func body(_ r: CompletionRequest) throws -> JSON {
-        let anthropic = api == .anthropic
+    /// What a model that does not let itself be made to call a tool is told instead. nil: the choice is sent as it is.
+    func order(_ r: CompletionRequest) -> String? {
+        guard api == .anthropic, !r.tools.isEmpty, ClaudeModel(r.model ?? model)?.choosesItsTools == true else { return nil }
+        let from = "The application that runs this conversation asks for this: "
+        switch r.toolChoice {
+        case .auto, .none: return nil
+        case .required: return from + "answer with a tool call."
+        case .tool(let name): return from + "call the tool `\(name)` now."
+        }
+    }
+
+    /// The answer in the provider's own form, while the message still says what that says.
+    private func provided(_ m: Message) -> ProviderContent? {
+        guard m.role == .assistant, let p = m.provider, p.format == api.rawValue else { return nil }
+        let calls = p.blocks.filter { $0["type"] == "tool_use" }
+        guard calls.count == m.toolCalls.count, zip(calls, m.toolCalls).allSatisfy({ $0["id"].s == $1.id && $0["name"].s == $1.name && $0["input"] == $1.arguments }) else { return nil }
+        switch m.content.first {
+        case nil: return p.text.isEmpty ? p : nil
+        case .text(let text): return m.content.count == 1 && text == p.text ? p : nil
+        case .json(let json): return m.content.count == 1 && JSON.parse(p.text) == json ? p : nil
+        case .image: return nil
+        }
+    }
+
+    /// `reasoning`: with the reasoning that the model wrote earlier in this conversation.
+    func body(_ r: CompletionRequest, reasoning: Bool = true) throws -> JSON {
+        let anthropic = api == .anthropic, claude = anthropic ? ClaudeModel(r.model ?? model) : nil
         var body: JSON = ["model": J(r.model ?? model), "stream": true]
         var system = [JSON]()
         var messages = [JSON]()
         for (i, message) in r.messages.enumerated() {
+            if anthropic, let p = provided(message) {
+                if let asked = p.asked { messages.append(["role": "system", "content": J(asked)]) }
+                messages.append(["role": "assistant", "content": .array(reasoning ? p.blocks : p.blocks.filter { !CompletionFrames.reasoning.contains($0["type"].s) })])
+                continue
+            }
             let blocks: [JSON] = message.content.compactMap {
                 switch $0 {
                 case let .image(data, mime):
@@ -31,7 +61,14 @@ extension HTTPLLM {
             if message.role == .tool {
                 guard let id = message.toolCallId else { throw SwilError.value("Missing tool result ID") }
                 if anthropic {
-                    wire = ["role": "user", "content": [["type": "tool_result", "tool_use_id": J(id), "content": .array(blocks)]]]
+                    var result: JSON = ["type": "tool_result", "tool_use_id": J(id), "content": .array(blocks)]
+                    if message.isError, !blocks.isEmpty { result["is_error"] = true }
+                    // All results of one reply stand in one message: a model that sees them in several stops calling tools side by side.
+                    if i > 0, r.messages[i - 1].role == .tool, let last = messages.indices.last {
+                        messages[last]["content"] = .array(messages[last]["content"].arr + [result])
+                        continue
+                    }
+                    wire = ["role": "user", "content": [result]]
                 } else { wire["tool_call_id"] = J(id) }
             }
             if !message.toolCalls.isEmpty {
@@ -51,9 +88,17 @@ extension HTTPLLM {
         if anthropic, let first = messages.first, first["role"] != "user" {
             messages.insert(["role": "user", "content": [["type": "text", "text": "…"]]], at: 0)
         }
+        let order = order(r)
+        if let order, messages.last?["role"] == "user" { messages.append(["role": "system", "content": J(order)]) }
+        // The next step of an agent, and the next question in a conversation, send all of this once more. A single question does not, and pays nothing for it.
+        if claude != nil, !r.tools.isEmpty || r.messages.contains(where: { $0.role == .assistant }) {
+            let mark: JSON = ["type": "ephemeral"]
+            body["cache_control"] = mark
+            if let last = system.indices.last { system[last]["cache_control"] = mark }      // tools and rules are found again also when the messages differ
+        }
         body["messages"] = .array(messages)
         if !system.isEmpty { body["system"] = .array(system) }
-        if anthropic { body["max_tokens"] = J(r.maxTokens ?? Self.anthropicMaxTokens) }
+        if anthropic { body["max_tokens"] = J(r.maxTokens ?? claude?.usualLimit ?? Self.anthropicMaxTokens) }
         else {
             body["stream_options"] = ["include_usage": true]
             if let max = r.maxTokens {
@@ -65,7 +110,7 @@ extension HTTPLLM {
             if anthropic { body["output_config"]["effort"] = J(effort) }
             else { body["reasoning_effort"] = J(effort) }
         }
-        if let temperature = r.temperature { body["temperature"] = J(temperature) }
+        if let temperature = r.temperature, claude?.takesTemperature != false { body["temperature"] = J(temperature) }
         if !r.stop.isEmpty { body[anthropic ? "stop_sequences" : "stop"] = J(r.stop) }
         if let answer = r.outputSchema {
             let schema = Self.strict(answer.json, everyKeyRequired: !anthropic)
@@ -78,7 +123,7 @@ extension HTTPLLM {
                 return anthropic ? spec : ["type": "function", "function": spec]
             })
             let choice: JSON
-            switch r.toolChoice {
+            switch order == nil ? r.toolChoice : .auto {
             case .auto: choice = anthropic ? ["type": "auto"] : "auto"
             case .none: choice = anthropic ? ["type": "none"] : "none"
             case .required: choice = anthropic ? ["type": "any"] : "required"

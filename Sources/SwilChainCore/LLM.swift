@@ -28,6 +28,28 @@ public enum ContentPart: Sendable {
     case json(JSON)
 }
 
+/// An answer in the form in which its provider sent it. Some of it means something only to that provider, such as reasoning that is signed and may be encrypted.
+///
+/// The adapter that received the answer writes this, and reads it again when the answer goes back as part of a conversation. It uses it only as long as the
+/// message still says the same: after a change to the text or the tool calls, the message itself is sent.
+public struct ProviderContent: Sendable {
+    /// The wire format, such as "anthropic". An adapter for another one ignores the content.
+    public let format: String
+    /// The parts of the answer, unchanged and in order.
+    public let blocks: [JSON]
+    /// The text that all of them say together.
+    public let text: String
+    /// What the adapter itself told the model right before this answer; it stays in the conversation at that place.
+    public let asked: String?
+    /// Keeps an answer for its provider.
+    public init(format: String, blocks: [JSON], text: String, asked: String? = nil) {
+        self.format = format
+        self.blocks = blocks
+        self.text = text
+        self.asked = asked
+    }
+}
+
 /// An ordered collection of content parts from one participant.
 public struct Message: Sendable {
     /// The source or purpose of a conversational message.
@@ -49,6 +71,10 @@ public struct Message: Sendable {
     public var toolCalls: [ToolCall] = []
     /// The call answered by a tool result message.
     public var toolCallId: String?
+    /// In a tool result message: the tool failed, and the content says why.
+    public var isError = false
+    /// The answer as its provider sent it. Leave it in place when you send an answer back; your own messages have none.
+    public var provider: ProviderContent?
 
     /// Creates a message and optionally associates it with tool invocations or a result.
     public init(role: Role, content: [ContentPart], toolCalls: [ToolCall] = [], toolCallId: String? = nil) {

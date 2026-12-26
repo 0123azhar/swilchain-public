@@ -7,9 +7,19 @@ struct CompletionFrames {
     struct Call {
         var id = "", name = "", arguments = ""
     }
+    /// A part of an Anthropic answer as it grows: what it began as, and the text and signature so far.
+    struct Block {
+        let start: JSON
+        var text: String, signature = ""
+    }
+    /// The parts that hold reasoning. Only the provider can read all of it.
+    static let reasoning: Set = ["thinking", "redacted_thinking"]
 
     let adapter: HTTPLLM
     let request: CompletionRequest
+    /// The key, which stays out of every error.
+    let secret: String?
+    var blocks = [Int: Block]()
     var model: String
     var text = ""
     var calls = [Int: Call]()
@@ -18,16 +28,20 @@ struct CompletionFrames {
     var counts: JSON = [:]
     var refused = false
 
-    init(adapter: HTTPLLM, request: CompletionRequest) {
+    init(adapter: HTTPLLM, request: CompletionRequest, secret: String?) {
         self.adapter = adapter
         self.request = request
+        self.secret = secret
         model = request.model ?? adapter.model
     }
 
     mutating func consume(_ payload: String, _ sink: Sink) throws -> Bool {
         if adapter.api == .openAI && payload == "[DONE]" { try finish(sink); return true }
         guard let frame = JSON.parse(payload), !frame.obj.isEmpty else { throw SwilError.transport("Malformed completion frame") }
-        guard frame["error"].isNull && frame["type"] != "error" else { throw SwilError.transport("Provider stream error") }
+        guard frame["error"].isNull && frame["type"] != "error" else {
+            let why = HTTPLLM.reason(frame, secret: secret)
+            throw SwilError.transport("Provider stream error" + (why.isEmpty ? "" : ": " + why))
+        }
         if adapter.api == .openAI {
             if let value = frame["model"].str { model = value }
             let choice = frame["choices"][0], delta = choice["delta"]
@@ -46,11 +60,16 @@ struct CompletionFrames {
                 if let value = frame["message"]["model"].str { model = value }
                 try updateUsage(frame["message"]["usage"], sink)
             case "content_block_start":
+                if let i = frame["index"].optInt { blocks[i] = Block(start: block, text: block["text"].s + block["thinking"].s, signature: block["signature"].s) }
                 if block["type"] == "tool_use" {
                     try appendCall(frame["index"], id: block["id"], name: block["name"],
                                    arguments: block["input"].obj.isEmpty ? .null : J(block["input"].dump()), sink)
                 } else if block["type"] == "text" { appendText(block["text"], sink) }
             case "content_block_delta":
+                if let i = frame["index"].optInt {
+                    blocks[i]?.text += delta["text"].s + delta["thinking"].s
+                    blocks[i]?.signature += delta["signature"].s
+                }
                 if delta["type"] == "text_delta" { appendText(delta["text"], sink) }
                 if delta["type"] == "input_json_delta" {
                     try appendCall(frame["index"], id: .null, name: .null, arguments: delta["partial_json"], sink)
@@ -142,7 +161,11 @@ struct CompletionFrames {
         case .other("model_context_window_exceeded"): "The reply filled the model's context inside a tool call"
         default: nil
         }
-        let tools = try calls.sorted { $0.key < $1.key }.map { _, call -> ToolCall in
+        // A refusal can come in the middle of a call. Then no call of the reply is to be made.
+        var stopped = refused
+        if case .refusal = reason { stopped = true }
+        let made = stopped ? [:] : calls
+        let tools = try made.sorted { $0.key < $1.key }.map { _, call -> ToolCall in
             let raw = call.arguments.isEmpty && adapter.api == .anthropic && limit == nil ? "{}" : call.arguments
             guard !call.name.isEmpty, let args = JSON.parse(raw), case .object = args else {
                 throw limit.map(SwilError.runtime) ?? SwilError.transport("Invalid tool call")      // a transport error would be sent again
@@ -150,7 +173,7 @@ struct CompletionFrames {
             return ToolCall(id: call.id, name: call.name, arguments: args)
         }
         var content: [ContentPart] = text.isEmpty ? [] : [.text(text)]
-        if request.outputSchema != nil, tools.isEmpty, !refused {
+        if request.outputSchema != nil, tools.isEmpty, !stopped {
             switch reason {
             case .endTurn, .stopSequence:
                 guard let json = JSON.parse(text) else { throw SwilError.transport("Invalid structured output") }
@@ -158,7 +181,33 @@ struct CompletionFrames {
             default: break
             }
         }
-        sink.yield(.done(Completion(message: Message(role: .assistant, content: content, toolCalls: tools),
-                                    stopReason: refused ? .refusal : reason, usage: usage, model: model)))
+        var message = Message(role: .assistant, content: content, toolCalls: tools)
+        if !stopped { message.provider = provided(tools) }
+        sink.yield(.done(Completion(message: message, stopReason: refused ? .refusal : reason, usage: usage, model: model)))
+    }
+
+    /// The answer as it came, when there is reasoning in it: that belongs before exactly the words and calls that it led to.
+    private func provided(_ tools: [ToolCall]) -> ProviderContent? {
+        let kinds = Set(blocks.values.map { $0.start["type"].s })
+        guard !kinds.isDisjoint(with: Self.reasoning), kinds.isSubset(of: Self.reasoning.union(["text", "tool_use"])) else { return nil }
+        var parts = [JSON](), calls = tools[...]
+        for (_, block) in blocks.sorted(by: { $0.key < $1.key }) {
+            var part = block.start
+            switch part["type"].s {
+            case "text":
+                if block.text.trimmed.isEmpty { continue }                      // a blank one is refused
+                part["text"] = J(block.text)
+            case "thinking":
+                part["thinking"] = J(block.text)
+                part["signature"] = J(block.signature)
+            case "tool_use":
+                guard let call = calls.popFirst() else { return nil }
+                part["input"] = call.arguments
+            default: break
+            }
+            parts.append(part)
+        }
+        guard let last = parts.last, !Self.reasoning.contains(last["type"].s) else { return nil }     // reasoning alone is no answer that can go back
+        return ProviderContent(format: adapter.api.rawValue, blocks: parts, text: text, asked: adapter.order(request))
     }
 }

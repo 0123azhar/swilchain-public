@@ -106,7 +106,8 @@ public struct Hooks: AgentMiddleware {
 }
 
 /// Retries a failed model call with exponential backoff: the first retry waits `initialDelay`, each later one twice as long, up
-/// to `maxDelay`. A turn makes at most `maxAttempts` calls for one step; the last error then fails it.
+/// to `maxDelay`. A provider that says how long to wait is given that time, up to a minute; when it asks for more, the turn fails at
+/// once. A turn makes at most `maxAttempts` calls for one step; the last error then fails it.
 public struct RetryPolicy: AgentMiddleware {
     /// Model calls per step, the first included.
     public let maxAttempts: Int
@@ -125,13 +126,21 @@ public struct RetryPolicy: AgentMiddleware {
 
     public func onError(_ error: any Error, attempt: Int, context: AgentContext) async -> ErrorRecovery {
         guard attempt < maxAttempts, retryable(error) else { return .fail }
-        return .retry(after: min(initialDelay * (1 << min(attempt - 1, 30)), maxDelay))
+        let delay = min(initialDelay * (1 << min(attempt - 1, 30)), maxDelay)
+        guard case .transport(let message)? = error as? SwilError, let r = message.range(of: #"\(retry after \d{1,9} s\)$"#, options: .regularExpression),
+              let asked = Int(message[r].filter(\.isNumber)) else { return .retry(after: delay) }
+        return asked > Self.longestWait ? .fail : .retry(after: max(delay, .seconds(asked)))
     }
 
+    /// The most seconds that a turn waits because the provider asks for it. A try before that time would only fail again.
+    static let longestWait = 60
+
     /// True for a transport failure that may pass on a later try: a dropped connection, a broken stream, or an HTTP status of
-    /// 408, 409, 429 or 5xx. Other HTTP 4xx answers (a bad key, a malformed request) and all other errors fail again.
+    /// 408, 409, 429 or 5xx. Other HTTP 4xx answers (a bad key, a malformed request) and all other errors fail again, and so does a
+    /// 429 that says that the account's money is used up.
     public static func isTransient(_ error: any Error) -> Bool {
         guard case .transport(let message)? = error as? SwilError else { return false }
+        if message.contains("enforced_spend_limit_reached") || message.contains("insufficient_quota") { return false }
         guard let r = message.range(of: #"HTTP \d{3}"#, options: .regularExpression), let code = Int(message[r].suffix(3)) else { return true }
         return code == 408 || code == 409 || code == 429 || code >= 500
     }

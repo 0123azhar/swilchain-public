@@ -17,6 +17,7 @@
 #   repeat <runs> <seconds> <filter>    rerun the filtered tests until one fails, at most <runs> times or <seconds>
 #   coverage                            line coverage per product of Sources/SwilChain*, and its least-tested files
 #   smoke                               build and run Tests/Consumer's Smoke and its tests, a client that uses plain imports only
+#   sample                              build the app Examples/Assistant.swiftpm for the iPhone simulator, as Xcode does
 #   bench <base> [rounds]               Tests/Consumer's Bench against <base> and this checkout, alternately, on one machine
 #
 # The checks use the selected Xcode. For another one, name it: DEVELOPER_DIR=/Applications/<Xcode>.app/Contents/Developer.
@@ -269,6 +270,16 @@ check_smoke() {
     echo "OK: consumer tests ($(grep -Eo 'Executed [0-9]+ tests?' "$log" | tail -1 | grep -Eo '[0-9]+') passed)"
 }
 
+check_sample() {
+    local log="$LOGS/sample.log"
+    (cd "$ROOT/Examples/Assistant.swiftpm" && xcodebuild -scheme Assistant -destination 'generic/platform=iOS Simulator' -derivedDataPath "$LOGS/sample-build" \
+        "ARCHS=$(uname -m)" build) > "$log" 2>&1 || {
+        echo "FAIL: the sample app did not build"
+        grep -E '^/.*error: |xcodebuild: error' "$log" | sort -u | head -10 | while read -r e; do echo "  $(rel "$e" | cut -c1-200)"; done
+        echo "  full log: $log"; return 1; }
+    echo "OK: the sample app builds for iPhone and iPad"
+}
+
 check_bench() {
     [ $# -gt 0 ] || { echo "FAIL: usage: check.sh bench <base> [rounds]"; return 1; }
     local base=$1 rounds=${2:-5} limit=${BENCH_MAX_RATIO:-1.3} floor=${BENCH_MIN_SECONDS:-0.05}
@@ -329,7 +340,7 @@ check_all() {
     check_toolchain
     # These have their own build folders, so they run beside the tests: in a process group of their own, which ctrl-c ends too.
     set -m
-    { bad=0; step check_smoke || bad=1; step check_docc || bad=1; step check_api || bad=1; step check_ios || bad=1; exit $bad; } < /dev/null > "$others" 2>&1 & pid=$!
+    { bad=0; step check_smoke || bad=1; step check_docc || bad=1; step check_api || bad=1; step check_sample || bad=1; step check_ios || bad=1; exit $bad; } < /dev/null > "$others" 2>&1 & pid=$!
     set +m
     trap 'kill -- -$pid 2> /dev/null; exit 130' INT TERM
     if step check_test; then
@@ -361,6 +372,7 @@ case $cmd in
     repeat) check_repeat "$@" ;;
     coverage) check_coverage ;;
     smoke) check_smoke ;;
+    sample) check_sample ;;
     bench) check_bench "$@" ;;
     *) awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; exit 2 ;;
 esac

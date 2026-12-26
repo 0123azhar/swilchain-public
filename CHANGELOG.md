@@ -10,11 +10,35 @@ For iPhone and iPad apps, too.
   the Mac, because iOS lets no app do that: in SwilChainTools the file, terminal and sandbox tools, in SwilChainMCP the servers that are started as a
   program (servers over HTTP work everywhere), in SwilChainBackends the way to reach a command line. `FoundationModelsLLM` needs iOS 26.
 - `scripts/check.sh ios` runs the tests on an iPhone simulator that it makes and deletes again. `check.sh all` includes it.
+- GitHub runs the checks for every pull request and for `main` (`.github/workflows/check.yml`), and `scripts/check.sh sample` builds the sample app.
 - `.spi.yml` lets the Swift Package Index build and show the documentation of all thirteen libraries, once the package is listed there.
+
+- `HTTPLLM.claude("claude-opus-5-6")` and `HTTPLLM.local("llama3.2")`: a hosted or a local model in one line.
+- `Examples/Assistant.swiftpm`, an assistant for iPhone and iPad to open in Xcode: a tool, a memory and each step of the agent on the screen.
+- `HTTPLLM` keeps the reasoning of a Claude model in a tool loop. The answer comes with `Message.provider`, the blocks as the provider sent them, and
+  the next request gives them back unchanged, as Claude asks for. Other providers do not see them.
+- Requests to Claude ask for prompt caching when there are tools or the conversation goes on, so an agent does not pay the full price for its
+  instructions and its history in each round.
+- `Message.isError` says that a tool failed. Claude gets it as `is_error`, and `ToolAgent` sets it for a result that begins with `FAIL:`.
 
 ### Changed
 
+- The results of all tools that one answer called go back to Claude in one message. With one message for each, the model learns to call them one after
+  the other.
+- A tool that must be called is asked for in an instruction where a Claude model refuses to be forced (`tool_choice` `any` and `tool`).
+- Temperature is left out for the Claude models that refuse it, and an answer may be as long as 64,000 tokens from Claude 4.5 on, unless you set a limit.
+- The error of a completion says what the provider said, for instance `Completion HTTP 429: rate_limit_error: … (retry after 20 s)`. For 401 and 403,
+  and where the text holds the key, only the kind of the error is named.
+- `RetryPolicy` waits as long as the provider asks, up to a minute, and gives up at once when it asks for more or when a spending limit is reached.
 - `Blackboard` computes the hash of a file by itself where there is no Git. It is the hash that Git gives, so notes from a Mac stay valid.
+
+### Fixed
+
+- `ToolAgent(name:llm:) { … }` and `AgentConfiguration.build` can be called on the main actor in the Swift 6 language mode. The closure runs where the caller
+  is, so the tools of an app's view model can be listed right there. Until now the compiler refused it: "sending value of non-Sendable type".
+  Calls stay as they are. Both have a new parameter `isolation`, so code that names them as functions (`ToolAgent.init(name:llm:queue:_:)`) has to add it.
+- A request with reasoning that the provider refuses, for instance after the history was shortened, is sent once more without the reasoning.
+- An answer that Claude refused to finish no longer runs the tool calls that it had begun.
 
 ## 0.4.8
 

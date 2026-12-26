@@ -205,4 +205,13 @@ final class ExamplesTests: XCTestCase {
         let reply = try await harborReport()
         XCTAssertEqual(reply, "Captain's log — Lookout received: Report in.")
     }
+
+    /// That it compiles is half of the test: `Examples` is built in the Swift 6 language mode, like a new app.
+    @MainActor func testAnAgentIsBuiltOnTheMainActorAndItsToolsChangeWhatIsThere() async throws {
+        let cart = Cart()
+        let agent = try await cart.agent(using: MockLLM([.toolCall("add", ["name": "Milk"]), .text("Milk is in the cart.")]))
+        let reply = try await agent.respond(AgentInput(text: "Milk, please", thread: "t"))
+        XCTAssertEqual(reply.text, "Milk is in the cart.")
+        XCTAssertEqual(cart.items, ["Milk"])
+    }
 }

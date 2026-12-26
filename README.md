@@ -38,11 +38,27 @@ The model reads the question, calls `order_status` with `1042` and answers with 
 For a hosted model, change one line (product `SwilChainHTTP`):
 
 ```swift
-let claude = HTTPLLM(api: .anthropic, model: model, endpoint: URL(string: "https://api.anthropic.com/v1/messages")!, keychainAccount: "anthropic")
-let local = HTTPLLM(api: .openAI, model: model, endpoint: URL(string: "http://localhost:11434/v1/chat/completions")!)
+let claude = HTTPLLM.claude("claude-opus-5-6")      // its key: the Keychain entry with the account "anthropic"
+let local = HTTPLLM.local("llama3.2")               // Ollama; for LM Studio or llama.cpp add server:
 ```
 
-The key is read from the Keychain. Never ship your own key inside an app: let the app talk to a server of yours that adds it.
+With Claude, the reasoning between two tool calls is kept, as Anthropic asks for, and the part of a conversation that repeats is cached, so a long turn
+costs a fraction. Any other server that speaks one of the two formats works with `HTTPLLM(api:model:endpoint:)`. Never ship your own key inside an app:
+let the app talk to a server of yours that adds it.
+
+## See it as an app
+
+<img src="docs/pictures/assistant.png" width="240" align="right" alt="A shopping list on an iPhone: the request to add milk and eggs and to take the bread off, the four tool calls of the model, its answer, and the changed list">
+
+Clone this repository, open [Examples/Assistant.swiftpm](Examples/Assistant.swiftpm) in Xcode, choose an iPhone or a simulator and press Run.
+
+It is a shopping list that you talk to. Apple's model runs on the device, calls two functions of the app, and every call is on the screen. The agent
+belongs to the app's view model, its tools change the list there, and the conversation is still known after a restart. All of it is in
+[one file](Examples/Assistant.swiftpm/Sources/AssistantApp.swift).
+
+Without Apple Intelligence a small script plays the model, so it runs everywhere.
+
+<br clear="right">
 
 ## Install
 
