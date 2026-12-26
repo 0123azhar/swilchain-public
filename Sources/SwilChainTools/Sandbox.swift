@@ -3,6 +3,7 @@
 @_exported @_spi(Internal) import SwilChainCore
 import Foundation
 
+#if os(macOS)  // the sandbox runs programs, and iOS lets no app start one
 /// What the sandbox allows, read by `Sandbox` on every command (owner edits take effect at once).
 public struct SandboxPolicy: Sendable {
     /// Off: commands run unsandboxed.
@@ -72,3 +73,4 @@ public final class Sandbox: Sendable {
         return available(p) ? [Self.exe, "-p", profile(root: root, network: nil, p)] + sh : sh
     }
 }
+#endif

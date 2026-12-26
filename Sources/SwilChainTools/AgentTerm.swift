@@ -1,4 +1,5 @@
 // Terminal sessions for agents on a pty, each command in the sandbox, and the term_* tools over them.
+#if os(macOS)  // git, grep, a terminal and the sandbox are programs, and iOS lets no app start one
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -215,3 +216,4 @@ public actor AgentTerm {
     /// The term_* tools over this terminal: the same tools and descriptions as ``tools(_:)``.
     public nonisolated var tools: [FunctionTool] { Self.tools { self } }
 }
+#endif

@@ -7,7 +7,8 @@ coding agents stop making code changes.
 ## What you need
 
 - A Mac with macOS 14 or later
-- Xcode or the Xcode Command Line Tools with a Swift 6 toolchain (`swift --version` should report 6.0 or later)
+- Xcode with a Swift 6 toolchain (`swift --version` should report 6.0 or later). The Command Line Tools alone build the libraries, but they have no XCTest
+- For the tests on an iPhone simulator, Xcode with the iOS platform (`xcodebuild -downloadPlatform iOS`). Without it the check compiles for iOS and says so
 
 The framework has no third-party dependencies, and its tests make no network or model calls.
 
@@ -15,6 +16,7 @@ The framework has no third-party dependencies, and its tests make no network or 
 
 ```sh
 scripts/check.sh test          # builds with warnings as errors and runs every test, those of the Examples included
+scripts/check.sh ios           # the tests again, on an iPhone simulator that is made for this and deleted afterwards
 scripts/check.sh all           # every check that a merge needs
 ```
 
@@ -45,6 +47,13 @@ with the principle, the observed failure and the passing result. The maintainer 
 upstream and retains your authorship.
 
 By contributing, you agree that your contribution is licensed under the MIT License that covers this repository.
+
+## Where this code comes from
+
+This repository was extracted from game-producer (`studio/swilchain`, commit `d0c11db`) with its history from the first framework step
+(`fw/00-guards`). Earlier history of the code that moved here is in that repository. Studio, the app in
+[azarga](https://github.com/0123azhar/azarga), is built on it. A behaviour that only the framework implements is tested here and not there. To try
+Studio with your checkout, set `SWILCHAIN_PATH` to it when you build Studio.
 
 ## Reporting security problems
 

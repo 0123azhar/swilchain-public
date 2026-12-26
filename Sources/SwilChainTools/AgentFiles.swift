@@ -1,4 +1,5 @@
 // File reading, searching and editing for agents inside one folder (Workspace), and the file_* tools over them.
+#if os(macOS)  // git, grep, a terminal and the sandbox are programs, and iOS lets no app start one
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -242,3 +243,4 @@ public struct Workspace: Sendable {
         return Rx("^" + rx + "$")
     }
 }
+#endif

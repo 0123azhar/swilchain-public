@@ -1,4 +1,5 @@
 // Thread-bound conformers across modules hop off the cooperative pool through their async protocol.
+@_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainStore
 @_spi(Internal) import SwilChainBackends
 @_spi(Internal) import SwilChainTools

@@ -19,6 +19,7 @@ final class ToolsFrameworkTests: Base {
         XCTAssertNil(reg.specs.first?.inputSchema.json["properties"]["k"]["minimum"].str)    // bounds are enforced, never advertised
     }
 
+    #if os(macOS)  // the file tools, terminals and programs, which iOS does not have
     func testFileToolsStayInsideTheWorkspaceAndAskBeforeWriting() throws {
         let ws = Workspace(root: tmp) { r in if !r.hasPrefix("docs/") { throw SwilError.value("\(r) is read-only") } }
         let reg = ToolRegistry(AgentFiles.tools(ws))
@@ -267,6 +268,7 @@ final class ToolsFrameworkTests: Base {
         policy.v.enabled = false
         XCTAssertEqual(box.shell("pwd", root: tmp), ["/bin/zsh", "-c", "pwd"])
     }
+    #endif
 
     func testWebToolsUseTheInjectedFetcherAndSearchURL() throws {
         let asked = Locked<[String]>([])
@@ -364,6 +366,7 @@ final class ToolsFrameworkTests: Base {
         XCTAssertTrue(latin1.hasSuffix("\ncafé"), latin1)
     }
 
+    #if os(macOS)  // the file tools, terminals and programs, which iOS does not have
     func testTerminalLogsThroughItsInjectedSink() throws {
         let lines = Locked<[String]>([])
         let term = AgentTerm(root: tmp, sandbox: Sandbox { SandboxPolicy(enabled: false) }, log: { lines.v.append($0) })
@@ -371,4 +374,5 @@ final class ToolsFrameworkTests: Base {
         XCTAssertEqual(lines.v.first, "🖥 $ echo hi")
         XCTAssertTrue(lines.v.last?.hasPrefix("🖥 exit 0") == true)
     }
+    #endif
 }

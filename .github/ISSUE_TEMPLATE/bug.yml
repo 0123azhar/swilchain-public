@@ -1,0 +1,29 @@
+name: A failure
+description: A public entry point does not do what it says
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you call, what did you expect, and what happened?
+      description: The smallest piece of code that shows it. With a `MockLLM` in place of a real model everybody can run it.
+      render: swift
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of SwilChain
+      placeholder: "0.4.8, or a commit"
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Swift and system
+      description: "`swift --version`, and macOS or iOS with its version"
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: Never paste keys, tokens or somebody else's data. A weakness in security goes to the **Security** tab, not into an issue.

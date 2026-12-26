@@ -30,6 +30,7 @@ Read this first. It holds what earlier sessions had to find out, so that you nee
 ```sh
 swift test -Xswiftc -warnings-as-errors --filter OutlineTests   # while you work: the flags of the check, so nothing is compiled twice
 scripts/check.sh test                                           # every test
+scripts/check.sh ios                                            # the same on an iPhone simulator of its own; with a class name, only that
 scripts/check.sh all --if-new                                   # before a merge: several minutes, so run it in the background, output to a file
 ```
 
@@ -48,6 +49,8 @@ A check prints one `OK:` or `FAIL:` line and names each failed test with its pla
 - **`"\r\n"` is one `Character`.** Count and split lines in `utf8`.
 - **Agents write any number and any text.** `offset + limit` overflows, a pattern holds a zero byte, a text nests 60,000 deep. Clamp, and test it.
 - **A process can outlive its parent and hold its pipes open.** Use `Sh.run`, which has a timeout and ends what it started, never a bare `Process`.
+- **iOS has no `Process`.** What starts a program stands in `#if os(macOS)`, and so does its test. `check.sh test` alone does not notice when that is missing.
+- **A test on the simulator that reads below the Mac's `~/Documents` waits for ever**, for a question that nobody sees. Read what a test needs from `Base.tmp`.
 - **zsh**: `$CMD` with spaces is not split into words (use a function), a glob without a match ends the command, `status` cannot be assigned.
 - **`command | head` ends the command early** when `head` closes the pipe. Write a long output to a file and read its end.
 - Products of a build are in `.build/debug/<Product>.o` and `.swiftmodule` (Swift 6.4), so a trial program needs no package:

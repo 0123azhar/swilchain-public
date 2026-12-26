@@ -131,11 +131,11 @@ instead of running. Agents that call each other therefore stop.
 
 ## On-device models
 
-`FoundationModelsLLM` in `SwilChainFoundationModels` runs Apple's on-device model (macOS 26 and later) behind the same ``LLM``
+`FoundationModelsLLM` in `SwilChainFoundationModels` runs Apple's on-device model (macOS 26, iOS 26 and later) behind the same ``LLM``
 protocol. It supports tools and structured output, so it can replace a hosted model in any agent:
 
 ```swift
-if #available(macOS 26.0, *) {
+if #available(macOS 26.0, iOS 26.0, *) {
     let local = try await ToolAgent(name: "offline", llm: FoundationModelsLLM()) {
         Instructions("Answer from the notes.")
         Retrieval(notes)

@@ -1,5 +1,7 @@
 // MCPClient: concurrent calls matched by id; a late reply never answers the next request. tools/list pages are followed to the
 // end; a failed initialize stops the server.
+#if os(macOS)  // these start programs or use the file tools, which iOS does not have
+@_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainStore
 @_spi(Internal) import SwilChainBackends
 @_spi(Internal) import SwilChainTools
@@ -356,3 +358,4 @@ final class MCPClientTests: Base {
         return info.kp_proc.p_stat != SZOMB
     }
 }
+#endif

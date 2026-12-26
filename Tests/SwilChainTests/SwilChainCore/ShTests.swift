@@ -1,4 +1,5 @@
 // Sh.run: exit status, both pipes drained, timeout, cancellation, large output, child reaped on return.
+#if os(macOS)  // these start programs or use the file tools, which iOS does not have
 @_spi(Internal) import SwilChainCore
 import Foundation
 import XCTest
@@ -289,3 +290,4 @@ final class ShTests: Base {
         XCTAssertLessThan(Date().timeIntervalSince(t), 1.25)
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if os(macOS)  // these start programs or use the file tools, which iOS does not have
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainBackends
 // The CLI adapters on synthetic transcripts, with no provider login. FakeHost feeds lines straight to each parser. ProcessHost
@@ -7,8 +8,6 @@
 // in argv.
 import Foundation
 import XCTest
-
-func jsonl(_ events: [JSON]) -> [String] { events.map { $0.dump() } }
 
 /// A host that runs a real process through CLIStream, the way a host app does. Every backend name maps to the same script.
 final class ProcessHost: BackendHost, RunObserver {
@@ -611,3 +610,4 @@ final class CLIBackendTranscriptTests: Base {
         XCTAssertNil(StreamSummary.line("not json"))
     }
 }
+#endif

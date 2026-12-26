@@ -19,14 +19,22 @@ public actor MCPClient {
     public typealias Transport = @Sendable (JSON) throws -> JSON
     @_spi(Internal) public private(set) var transport: Transport?, cache: [String: String] = [:]
     private var listedTools: [JSON]?
-    private var proc: Process?, input: FileHandle?, inbox = Inbox(), nextId = 1
+    private var nextId = 1
+    #if os(macOS)
+    private var proc: Process?, input: FileHandle?, inbox = Inbox()
+    private var serverRuns: Bool { proc?.isRunning == true }
+    #else
+    private let serverRuns = false                                  // iOS lets no app start a server program
+    #endif
     private let http: StreamableHTTP?
     private var httpReady = false
     /// Sessions (HTTP) or server processes (stdio) initialized so far.
     private var sessions = 0
+    #if os(macOS)
     /// Tests: runs with the stdio server's process after a tools/list cursor's session was checked, before the cursor is sent.
     var beforeCursorPage: (@Sendable (Process?) -> Void)?
     func setBeforeCursorPage(_ hook: (@Sendable (Process?) -> Void)?) { beforeCursorPage = hook }
+    #endif
     // Child process I/O can block. Each exchange stays on this dedicated executor through its reply.
     private let executor = DispatchSerialQueue(label: "swilchain.mcp.client")
     /// Serial executor for blocking subprocess I/O.
@@ -37,6 +45,7 @@ public actor MCPClient {
     @_spi(Internal) public func setCache(_ value: [String: String]) { cache = value }
     @_spi(Internal) public func remember(_ value: String, for key: String) { cache[key] = value }
 
+    #if os(macOS)
     /// FileHandle delivers stdout on its own thread, even while the client is idle. Only the current request keeps a reply.
     private final class Inbox: @unchecked Sendable {  // unchecked: condition protects all fields, including partial lines
         private let condition = NSCondition()  // thread-bound: pipe callbacks wake the dedicated process executor
@@ -75,8 +84,10 @@ public actor MCPClient {
             return reply!
         }
     }
+    #endif
 
     /// `label` names the server in errors ("Xcode did not answer …"); `launch` gives the command that speaks MCP on stdio.
+    /// iOS lets no app start a program: there, use the initializer with a `url`, or answer the requests yourself with ``setTransport(_:)``.
     public init(_ label: String, client: String, launch: @escaping Launch) {
         self.label = label
         self.clientName = client
@@ -100,10 +111,12 @@ public actor MCPClient {
         reset()
     }
 
+    #if os(macOS)
     deinit {
         if let p = proc { Sh.end(p) }
         try? input?.close()
     }
+    #endif
 
     /// Forget cached tools and memo. The server goes on; `close` ends it.
     public func reset() {
@@ -122,6 +135,7 @@ public actor MCPClient {
             sessions += 1
             return
         }
+        #if os(macOS)
         if let p = proc, p.isRunning { return }
         stop()                             // release the dead server's stdin pipe before restarting
         let (exe, args, env) = try launch()
@@ -156,14 +170,19 @@ public actor MCPClient {
             throw error
         }
         sessions += 1
+        #else
+        throw SwilError.value("\(label) cannot start: iOS lets no app start a server program; give the server's url instead")
+        #endif
     }
 
     /// Ends the stdio server, so that the next request starts a new one.
     private func stop() {
+        #if os(macOS)
         if let p = proc { Sh.end(p) }
         try? input?.close()
         input = nil
         proc = nil
+        #endif
     }
 
     static func initialize(_ client: String) -> JSON {
@@ -181,6 +200,7 @@ public actor MCPClient {
                 throw SwilError.value("\(label) did not answer \(method) within \(Int(timeout))s")
             }
         }
+        #if os(macOS)
         let deadline = Date().addingTimeInterval(timeout)
         inbox.expect(id)
         try write(msg, method, timeout: timeout, by: deadline)
@@ -188,8 +208,12 @@ public actor MCPClient {
             if inbox.hasClosed { stop() }                           // it answers no more, even if it runs on
             throw error
         }
+        #else
+        throw SwilError.value("\(label) has no server to answer \(method)")
+        #endif
     }
 
+    #if os(macOS)
     /// One line to the stdio server. A server that reads no more has stopped, even if it runs on. So has one that did not read the whole
     /// line before the deadline: it has a part of it, and would take the next request for the rest.
     private func write(_ msg: JSON, _ method: String, timeout: Double, by deadline: Date) throws {
@@ -210,6 +234,7 @@ public actor MCPClient {
             throw SwilError.value(why == EAGAIN ? "\(label) did not answer \(method) within \(Int(timeout))s" : "\(label)'s MCP server stopped")
         }
     }
+    #endif
 
     /// Sends a JSON-RPC method and returns its result before the deadline.
     public func request(_ method: String, _ params: JSON = [:], timeout: Double = 120) throws -> JSON {
@@ -234,7 +259,7 @@ public actor MCPClient {
     /// is cached. A cursor the server already sent, or a page without a `tools` list, fails the listing. A listing that a new
     /// session or server process interrupts starts over from the first page, once.
     public func tools() throws -> [JSON] {
-        if let t = listedTools, transport != nil || httpReady || proc?.isRunning == true { return t }
+        if let t = listedTools, transport != nil || httpReady || serverRuns { return t }
         var all: [JSON] = [], seen: Set<String> = [], cursor: String?, session = sessions, restarted = false
         func startOver() throws {                                   // a cursor belongs to its session: list again from page one
             if restarted { throw SwilError.value("\(label) started a new session again while listing tools") }
@@ -253,12 +278,14 @@ public actor MCPClient {
                     try startOver()
                     continue
                 }
+                #if os(macOS)
                 beforeCursorPage?(proc)
+                #endif
                 do { page = try result(send("tools/list", ["cursor": J(c)], timeout: 120)) } catch is StreamableHTTP.SessionExpired {
                     httpReady = false
                     try startOver()
                     continue
-                } catch where transport == nil && http == nil && proc?.isRunning != true {
+                } catch where transport == nil && http == nil && !serverRuns {
                     try startOver()                                 // the stdio server stopped before it answered
                     continue
                 }

@@ -1,4 +1,5 @@
 // A2AServer: one agent turn at a time; the second message waits in the queue.
+@_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainStore
 @_spi(Internal) import SwilChainBackends
 @_spi(Internal) import SwilChainTools

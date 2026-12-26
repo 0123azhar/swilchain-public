@@ -1,0 +1,14 @@
+name: An idea
+description: Something that an app cannot do with SwilChain today
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What should your app do?
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How far do you get today, and what is missing?

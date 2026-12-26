@@ -8,7 +8,7 @@ import XCTest
 
 final class FoundationModelsLLMTests: XCTestCase {
     func testTurnSplitsInstructionsHistoryPromptAndKnownResults() throws {
-        guard #available(macOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26") }
+        guard #available(macOS 26.0, iOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26 or iOS 26") }
         let turn = try FoundationModelsTurn([
             Message(role: .system, content: [.text("Be brief.")]),
             Message(role: .user, content: [.text("earlier")]),
@@ -29,7 +29,7 @@ final class FoundationModelsLLMTests: XCTestCase {
     }
 
     func testStandInsAnswerKnownCallsAndStopAtNewOnes() async throws {
-        guard #available(macOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26") }
+        guard #available(macOS 26.0, iOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26 or iOS 26") }
         let spec = ToolSpec(name: "add", description: "Add", inputSchema: .object([ToolParam(name: "a", type: "integer"), ToolParam(name: "b", type: "integer")]))
         let calls = OSAllocatedUnfairLock<[ToolCall]>(initialState: [])
         let tool = try ToolStandIn(spec: spec, known: OSAllocatedUnfairLock(initialState: [ToolStandIn.key("add", ["a": 1, "b": 2]): ["OK: 3"]]), calls: calls)
@@ -47,7 +47,7 @@ final class FoundationModelsLLMTests: XCTestCase {
     }
 
     func testRepeatedIdenticalCallsReplayTheirOwnResults() async throws {
-        guard #available(macOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26") }
+        guard #available(macOS 26.0, iOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26 or iOS 26") }
         // The third step of "roll twice": the agent answered the model's first roll() with 4 and its second with 2.
         let turn = try FoundationModelsTurn([
             Message(role: .user, content: [.text("Roll twice")]),
@@ -68,7 +68,7 @@ final class FoundationModelsLLMTests: XCTestCase {
     }
 
     func testCancelledCallNeverReachesTheModel() async throws {
-        guard #available(macOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26") }
+        guard #available(macOS 26.0, iOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26 or iOS 26") }
         let call = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await FoundationModelsLLM().complete(CompletionRequest(messages: [Message(role: .user, content: [.text("hi")])]))
@@ -82,7 +82,7 @@ final class FoundationModelsLLMTests: XCTestCase {
     // Cancelled after the call started but before the model runs: during the availability query, which took 55 ms to seconds
     // on a Mac. The query's answer is ignored, so the call neither reports it nor opens a session.
     func testCallCancelledDuringTheAvailabilityQueryNeverReachesTheModel() async throws {
-        guard #available(macOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26") }
+        guard #available(macOS 26.0, iOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26 or iOS 26") }
         let queries = OSAllocatedUnfairLock(initialState: 0)
         let llm = FoundationModelsLLM { () -> SystemLanguageModel.Availability in
             queries.withLock { $0 += 1 }
@@ -98,7 +98,7 @@ final class FoundationModelsLLMTests: XCTestCase {
     }
 
     func testUnavailableModelThrowsItsReason() async throws {
-        guard #available(macOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26") }
+        guard #available(macOS 26.0, iOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26 or iOS 26") }
         guard case .unavailable(let reason) = SystemLanguageModel.default.availability else { throw XCTSkip("the on-device model is ready on this Mac") }
         do {
             _ = try await FoundationModelsLLM().complete(CompletionRequest(messages: [Message(role: .user, content: [.text("hi")])]))
@@ -107,7 +107,7 @@ final class FoundationModelsLLMTests: XCTestCase {
     }
 
     func testSchemasCoverObjectsArraysChoicesAndScalars() throws {
-        guard #available(macOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26") }
+        guard #available(macOS 26.0, iOS 26.0, *) else { throw XCTSkip("FoundationModels needs macOS 26 or iOS 26") }
         let schema: JSON = ["type": "object", "required": ["query"], "properties": [
             "query": ["type": "string", "description": "What to find"], "limit": ["type": "integer"], "exact": ["type": "boolean"],
             "score": ["type": ["number", "null"]], "mode": ["type": "string", "enum": ["fast", "deep"]],

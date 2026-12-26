@@ -97,6 +97,7 @@ final class MCPHTTPTests: XCTestCase {
     s.serve_forever()
     """
 
+    #if os(macOS)  // the file tools, terminals and programs, which iOS does not have
     func testClientFinishesAtTheReplyWhileTheStreamStaysOpenAndTimesOutWithoutOne() async throws {
         let peer = Process(), out = Pipe()
         peer.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -117,6 +118,7 @@ final class MCPHTTPTests: XCTestCase {
         } catch { XCTAssertEqual("\(error)", "open did not answer tools/call within 1s") }
         XCTAssertLessThan(Date().timeIntervalSince(start), 3, "progress events extended the timeout")
     }
+    #endif
 
     func testANewInitializeAfterAFailedHandshakeCarriesNoSessionId() async throws {
         // The first initialize gets session "abandoned", whose notifications/initialized fails. A server refuses an initialize
@@ -221,9 +223,12 @@ final class MCPHTTPTests: XCTestCase {
         await client.setTransport { server.handle($0) ?? [:] }
         let c = try await AgentConfiguration.build { MCPServer(client, prefix: "h_", only: ["wave"]) }
         XCTAssertEqual(c.tools.map(\.name), ["h_wave"])
-        for (components, message) in [(AgentComponents([MCPServer(client, only: ["wave", "jump"])]), "hands has no tool jump"),
-                                      (AgentComponents([MCPServer(client), MCPServer(client)]), "duplicate tool names: greet, wave"),
-                                      (AgentComponents([MCPServer("ghost", command: "swilchain-no-such-command")]), "ghost's MCP server stopped")] {
+        var broken = [(AgentComponents([MCPServer(client, only: ["wave", "jump"])]), "hands has no tool jump"),
+                      (AgentComponents([MCPServer(client), MCPServer(client)]), "duplicate tool names: greet, wave")]
+        #if os(macOS)
+        broken.append((AgentComponents([MCPServer("ghost", command: "swilchain-no-such-command")]), "ghost's MCP server stopped"))
+        #endif
+        for (components, message) in broken {
             do {
                 _ = try await AgentConfiguration.build { components }
                 XCTFail("built: \(message)")

@@ -49,6 +49,15 @@ final class BlackboardTests: Base {
         XCTAssertEqual(board.recall(run: 2, scope: "app", root: tmp, query: "alarm").map(\.file), ["Sources/A.swift"])
     }
 
+    // iOS has no git to ask: there the hash is computed, and it must be the one that Git gives.
+    func testTheHashComputedWithoutGitIsTheOneOfGit() throws {
+        XCTAssertEqual(gitBlobHash(Data()), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+        XCTAssertEqual(gitBlobHash(Data("hello\n".utf8)), "ce013625030ba8dba906f756967f9e9ca394464a")
+        let bytes = Data((0...255).map { UInt8($0) })
+        try bytes.write(to: URL(fileURLWithPath: Files.join(tmp, "any.bin")))
+        XCTAssertEqual(GitBlobHasher().hashes(root: tmp, ["any.bin"]), ["any.bin": gitBlobHash(bytes)])          // on a Mac the left side is git's own answer
+    }
+
     // Retention per scope: notes older than keepDays go, the newest maxEntries stay, other scopes are untouched. Recall: k notes
     // at most, and a line that would pass maxChars ends the list (a line that exactly fills it is kept).
     func testRetentionAndRecallBoundaries() async throws {

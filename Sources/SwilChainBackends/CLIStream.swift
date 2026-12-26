@@ -16,6 +16,7 @@ public enum CLIStream: Sendable {
         return e
     }
 
+    #if os(macOS)  // iOS lets no app start another program: a host there reaches a CLI its own way in `BackendHost.stream`
     /// Run a CLI, feed lines to onLine, enforce the timeout and honour cancellation, by `isCancelled` or of the task that awaits the
     /// backend's turn. Returns (code, why, stderr tail).
     /// `activity` (when given) gets a start line and a readable line per stream event, which shows the tools of the
@@ -71,6 +72,7 @@ public enum CLIStream: Sendable {
         let code = p.wait(timeout: why.isEmpty ? 0 : 15)
         return (code, why, p.stderrTail.tail(1500))
     }
+    #endif
 }
 
 /// Extracts human-readable activity from provider stream events.
