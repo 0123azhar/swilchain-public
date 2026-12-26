@@ -221,7 +221,9 @@ public actor ToolAgent: Agent {
             let results = try await runTools(calls, requests: requests, thread: input.thread, context: context, cap: cap, emit: emit)
             try Task.checkCancellation()               // cancelled while the last step's tools ran: not over the step limit
             for (call, result) in zip(calls, results) {
-                messages.append(Message(role: .tool, content: [.text(result.text)], toolCallId: call.id))
+                var answer = Message(role: .tool, content: [.text(result.text)], toolCallId: call.id)
+                answer.isError = result.text.hasPrefix("FAIL:")
+                messages.append(answer)
                 if let r = result.result { delivered.append(Delivered(result: r, callId: call.id, index: messages.count - 1, text: result.text)) }
             }
         }
@@ -723,9 +725,10 @@ extension ToolAgent {
     ///
     /// Building applies each component in order and throws when one fails (an MCP server that does not start) or when the
     /// result is invalid (two tools with one name, a second `Retrieval`).
+    /// The closure runs where the caller is, so a view model on the main actor can build its agent with tools that use the model.
     public init(name: String, llm: any LLM, queue: DispatchQueue = DispatchQueue(label: "swilchain.tool-agent"),
-                @AgentBuilder _ components: () throws -> AgentComponents) async throws {
-        try self.init(name: name, llm: llm, configuration: await AgentConfiguration.build(components), queue: queue)
+                isolation: isolated (any Actor)? = #isolation, @AgentBuilder _ components: () throws -> AgentComponents) async throws {
+        try self.init(name: name, llm: llm, configuration: await AgentConfiguration.build(isolation: isolation, components), queue: queue)
     }
 }
 

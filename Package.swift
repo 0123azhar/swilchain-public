@@ -24,7 +24,7 @@ let package = Package(
     targets: frameworkTargets + [
         .target(name: "Examples", dependencies: ["SwilChainCore", "SwilChainAgents", "SwilChainStore", "SwilChainRAG", "SwilChainMemory",
                                                  "SwilChainTrace", "SwilChainTools", "SwilChainMCP", "SwilChainHTTP", "SwilChainA2A"],
-                path: "Examples", swiftSettings: [.swiftLanguageMode(.v6)]),
+                path: "Examples", exclude: ["Assistant.swiftpm"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "SwilChainTests", dependencies: ["Examples"] + frameworkTargets.map { .target(name: $0.name) }),
     ],
     swiftLanguageModes: [.v5]

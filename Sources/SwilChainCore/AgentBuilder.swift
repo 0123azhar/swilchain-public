@@ -45,8 +45,10 @@ public struct AgentConfiguration: Sendable {
     /// An empty configuration: no instructions or tools, every setting at the agent's default.
     public init() {}
 
-    /// Applies `components` to an empty configuration and validates the result.
-    public static func build(@AgentBuilder _ components: () throws -> AgentComponents) async throws -> AgentConfiguration {
+    /// Applies `components` to an empty configuration and validates the result. The closure runs where the caller is, for instance on the main
+    /// actor, so it can use what belongs there.
+    public static func build(isolation: isolated (any Actor)? = #isolation,
+                             @AgentBuilder _ components: () throws -> AgentComponents) async throws -> AgentConfiguration {
         var configuration = AgentConfiguration()
         try await components().apply(to: &configuration)
         try configuration.validate()

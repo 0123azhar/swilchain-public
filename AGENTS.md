@@ -7,7 +7,7 @@ Read this first. It holds what earlier sessions had to find out, so that you nee
 
 - `studio outline Sources ToolRegistry.invoke` prints one declaration with its comment, `studio outline Sources/SwilChainTools/Term.swift` a file's
   declarations with their lines, and `studio outline Sources` every file with its types. The `studio` command is part of
-  [Game Studio](https://github.com/0123azhar/azarga): `~/Applications/Game Studio.app/Contents/MacOS/studio`. The outline of this repository is an
+  [Azarga](https://github.com/0123azhar/azarga): `~/Applications/Azarga.app/Contents/MacOS/studio`. The outline of this repository is an
   eighth of its source.
 - `studio edit` changes files by exact lines from stdin, several at once and all or nothing. `studio handoff` shows what the last session
   left, and `studio session --search TEXT` how an earlier one did something. `studio scratch` is a throwaway studio to try things in. Azarga's
