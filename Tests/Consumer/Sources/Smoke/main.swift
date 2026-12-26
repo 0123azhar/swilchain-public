@@ -18,7 +18,7 @@ import SwilChainTrace
 var problems: [String] = []
 @MainActor func expect(_ ok: Bool, _ problem: @autoclosure () -> String) { if !ok { problems.append(problem()) } }
 
-// The README's offline model: asks for `add` once, then answers with its result.
+// An offline model: asks for `add` once, then answers with its result.
 struct FixtureLLM: LLM {
     var id: String { "fixture:add" }
     func complete(_ request: CompletionRequest) async throws -> Completion {

@@ -1,4 +1,5 @@
 // Where things are in a source file: its declarations and the lines each one takes, read from the text without a compiler.
+#if os(macOS)  // git, grep, a terminal and the sandbox are programs, and iOS lets no app start one
 @_spi(Internal) import SwilChainCore
 import Foundation
 
@@ -516,3 +517,4 @@ extension AgentFiles {
         return "OK: \(hits.count) declaration\(hits.count == 1 ? "" : "s")\n" + shown(hits) + note
     }
 }
+#endif

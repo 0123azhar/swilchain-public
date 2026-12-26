@@ -75,6 +75,7 @@ final class ObservableDefaultsTests: Base {
         return Dictionary(uniqueKeysWithValues: listed.map { ($0["name"].s, $0["description"].s) })
     }
 
+    #if os(macOS)  // the file tools, terminals and programs, which iOS does not have
     func testTermToolsAdvertiseTheSameDescriptionsFromFactoryAndInstance() async throws {
         let term = AgentTerm(root: tmp, sandbox: Sandbox { SandboxPolicy(enabled: false) })
         let asked = Locked(0)
@@ -90,4 +91,5 @@ final class ObservableDefaultsTests: Base {
         let listed = try await ToolRegistry(term.tools).invoke("term_read", [:])
         XCTAssertEqual(listed, "OK: no sessions running")
     }
+    #endif
 }

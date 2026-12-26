@@ -1,4 +1,4 @@
-// Apple's on-device model (FoundationModels, macOS 26 and later) as an LLM. A LanguageModelSession runs tools itself, but an
+// Apple's on-device model (FoundationModels, macOS 26 and iOS 26 or later) as an LLM. A LanguageModelSession runs tools itself, but an
 // LLM hands tool calls back to its agent. So each offered tool is bridged by a stand-in (ToolStandIn) that stops the session at
 // the first call it has no result for, and that call is returned. The agent runs it and asks again; the next request replays the
 // turn's prompt, and the stand-ins answer the calls it replays: the n-th call with a given name and arguments gets the result of
@@ -20,9 +20,9 @@ import os
 /// A completion checks for cancellation twice: when it starts and immediately after the model's availability query, which
 /// can take seconds. If the task is cancelled by either check, the completion throws `CancellationError` and never reaches
 /// the model, whatever the query answered. After the second check, FoundationModels decides how a cancellation ends the
-/// call; cancelling during live inference is not verified. A completion throws when the model is unavailable on this Mac (Apple Intelligence off, or the model not
-/// downloaded yet).
-@available(macOS 26.0, *)
+/// call; cancelling during live inference is not verified. A completion throws when the model is unavailable on this device (Apple Intelligence
+/// is off or not supported, or the model is not downloaded yet).
+@available(macOS 26.0, iOS 26.0, *)
 public struct FoundationModelsLLM: LLM {
     /// The system model that answers.
     public let model: SystemLanguageModel
@@ -82,7 +82,7 @@ public struct FoundationModelsLLM: LLM {
     }
 }
 
-@available(macOS 26.0, *)
+@available(macOS 26.0, iOS 26.0, *)
 extension FoundationModelsLLM {
     /// The on-device model reports no token counts: every count is unavailable, not zero.
     static var unreported: Usage {
@@ -94,7 +94,7 @@ extension FoundationModelsLLM {
 
 /// A request's messages as a session transcript: system messages become the instructions, the last run of user messages is
 /// the prompt, everything before it is history, and the tool calls and results after it are the results known so far.
-@available(macOS 26.0, *)
+@available(macOS 26.0, iOS 26.0, *)
 struct FoundationModelsTurn {
     var instructions: String
     var history: [Transcript.Entry] = []
@@ -162,7 +162,7 @@ struct FoundationModelsTurn {
 }
 
 /// Stands in for an agent's tool inside a session: answers a replayed call with its result, else records the call and stops.
-@available(macOS 26.0, *)
+@available(macOS 26.0, iOS 26.0, *)
 struct ToolStandIn: FoundationModels.Tool {
     typealias Arguments = GeneratedContent
     typealias Output = String
@@ -200,7 +200,7 @@ struct ToolStandIn: FoundationModels.Tool {
 }
 
 /// JSON Schema as a generation schema.
-@available(macOS 26.0, *)
+@available(macOS 26.0, iOS 26.0, *)
 enum FoundationModelsSchema {
     /// Objects, arrays, booleans, integers, numbers and strings, where a string `enum` becomes a choice. Other types are
     /// generated as strings. Nested objects are named after their path from `name`, which keeps the names unique.

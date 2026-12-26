@@ -148,3 +148,6 @@ func untilCancelled() async -> Bool {
     let e = Event()
     return await withTaskCancellationHandler { await e.wait() } onCancel: { Task { await e.fire() } }
 }
+
+/// Events as the lines that a CLI prints.
+func jsonl(_ events: [JSON]) -> [String] { events.map { $0.dump() } }

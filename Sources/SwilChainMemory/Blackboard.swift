@@ -84,10 +84,14 @@ public struct GitBlobHasher: FileHasher, Sendable {
         // git answers nothing at all when one of them is a folder or cannot be read
         let uniq = Set(files).filter { let f = Files.join(root, $0); return !Files.isDir(f) && FileManager.default.isReadableFile(atPath: f) }.sorted()
         guard !uniq.isEmpty else { return [:] }
+        #if os(macOS)
         let r = Sh.run(["git", "-C", root, "hash-object", "--"] + uniq)
         let out = r.out.lines.map(\.trimmed).filter { !$0.isEmpty }
         guard r.ok, out.count == uniq.count else { return [:] }
         return Dictionary(uniqueKeysWithValues: zip(uniq, out))
+        #else  // iOS has no git to ask. The hash is the same, unless a repository's settings change files on their way into Git.
+        return Dictionary(uniqueKeysWithValues: uniq.compactMap { f in FileManager.default.contents(atPath: Files.join(root, f)).map { (f, gitBlobHash($0)) } })
+        #endif
     }
 }
 

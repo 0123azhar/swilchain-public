@@ -120,6 +120,14 @@ public struct Rx: Sendable {
 
 @_spi(Internal) public func sha256Hex(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined() }
 
+/// The name that Git gives a file with this content (`git hash-object`).
+@_spi(Internal) public func gitBlobHash(_ content: Data) -> String {
+    var sha = Insecure.SHA1()
+    sha.update(data: Data("blob \(content.count)\0".utf8))
+    sha.update(data: content)
+    return sha.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
 @_spi(Internal) public func hmacHex(key: Data, _ msg: String) -> String {
     HMAC<SHA256>.authenticationCode(for: Data(msg.utf8), using: SymmetricKey(data: key)).map { String(format: "%02x", $0) }.joined()
 }
@@ -301,6 +309,7 @@ public struct Rx: Sendable {
         return nil
     }
 
+    #if os(macOS)  // iOS lets no app start another program
     /// nil for a program that is not there, and for arguments that no program can get (`unusable`).
     static func make(_ args: [String], cwd: String?, env: [String: String]?) -> Process? {
         guard let exe = program(args) else { return nil }
@@ -368,6 +377,8 @@ public struct Rx: Sendable {
         return (loader.map { "\($0.key)=\(quoted($0.value))" }.sorted() + ["exec"] + command.map(quoted)).joined(separator: " ")
     }
 
+    #endif
+
     @_spi(Internal) public final class CancellationToken: Sendable {
         private let value = OSAllocatedUnfairLock(initialState: false)
         @_spi(Internal) public init() {}
@@ -375,6 +386,7 @@ public struct Rx: Sendable {
         @_spi(Internal) public var isCancelled: Bool { value.withLock { $0 } }
     }
 
+    #if os(macOS)
     /// Run to completion. A missing binary is exit code 127, a timeout 124. Cancelling `cancellation` kills the process tree
     /// (exit code -9); a token already cancelled never starts the command and also gives -9.
     @discardableResult
@@ -616,8 +628,10 @@ public struct Rx: Sendable {
         p.standardError = FileHandle.nullDevice
         return (try? p.run()) != nil
     }
+    #endif
 }
 
+#if os(macOS)
 /// A child process read line by line with timeouts (provider CLIs, `codex app-server`, the MCP server in tests).
 @_spi(Internal) public final class LineProc: @unchecked Sendable {  // unchecked: queue, errText and asked are guarded by cond; p and the pipes are let
     @_spi(Internal) public enum Next: Sendable { case line(String), eof, timeout }
@@ -725,6 +739,7 @@ public struct Rx: Sendable {
         return late ? -9 : p.terminationReason == .uncaughtSignal ? -p.terminationStatus : p.terminationStatus
     }
 }
+#endif
 
 @_spi(Internal) public enum Http: Sendable {
     @_spi(Internal) public static func request(_ url: String, method: String = "GET", headers: [String: String] = [:], body: Data? = nil,
@@ -793,6 +808,7 @@ public struct Rx: Sendable {
     }
 }
 
+#if os(macOS)
 extension Process {
     /// SIGTERM, then SIGKILL if still running after `grace` seconds; returns once the process has exited.
     /// A launched app that ignores SIGTERM must not hang the work thread (its heartbeat would keep the repo lease forever).
@@ -804,3 +820,4 @@ extension Process {
         waitUntilExit()
     }
 }
+#endif

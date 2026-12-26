@@ -9,6 +9,8 @@
 #   test [swift test arguments]         build with warnings as errors, then run XCTest; name each failed test with its first
 #                                       assertion, or the test that crashed; with --sanitize=thread, applies
 #                                       scripts/tsan-suppressions.txt unless TSAN_OPTIONS is set
+#   ios [Class[/test]...]               run the tests on an iPhone simulator that is made for this and deleted again; without an
+#                                       iOS Simulator runtime, compile every product for it and say so
 #   require <log> <Class/test>...       fail unless each named test passed in <log>: not missing, skipped or failed
 #   docc [module...]                    build the DocC archives (default all 13)
 #   api [base]                          compare the public API with <base> (default the latest release tag)
@@ -112,6 +114,34 @@ check_test() {
         TSAN_OPTIONS="suppressions='$ROOT/scripts/tsan-suppressions.txt'" swift test "${STRICT[@]}" "$@" > "$log" 2>&1
     else swift test "${STRICT[@]}" "$@" > "$log" 2>&1; fi
     report "$log" $? "$label"
+}
+
+# An iPhone app is the other half of what the products are for, and a file that only a Mac can run compiles there without a word.
+check_ios() {
+    local log="$LOGS/ios.log" sdk version="" runtime="" type sim="" only=() t build
+    sdk=$(xcrun --sdk iphonesimulator --show-sdk-path 2> /dev/null) || { echo "FAIL: ios: no iOS SDK: this check needs Xcode, not only the Command Line Tools"; return 1; }
+    read -r version runtime <<< "$(xcrun simctl list runtimes available 2> /dev/null | sed -nE 's/^iOS ([0-9.]+) .* - (com\.apple\.[A-Za-z.]+\.iOS-[0-9-]+).*/\1 \2/p' | tail -1)"
+    if [ -n "$runtime" ]; then   # a simulator of its own, so that none of yours is changed: of the newest iPhone that this iOS runs on
+        for type in $(xcrun simctl list devicetypes | sed -nE 's/.*\((com\.apple\.CoreSimulator\.SimDeviceType\.iPhone-[^)]+)\).*/\1/p'); do
+            sim=$(xcrun simctl create "swilchain-check-$$" "$type" "$runtime" 2> /dev/null) && break
+        done
+    fi
+    if [ -z "$sim" ]; then
+        swift build "${STRICT[@]}" --triple "$(uname -m)-apple-ios17.0-simulator" --sdk "$sdk" --scratch-path "$LOGS/ios-compile" > "$log" 2>&1 || {
+            echo "FAIL: ios: the products do not compile for iOS"
+            sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^/.*error: ' | sort -u | head -10 | while read -r t; do echo "  $(rel "$t" | cut -c1-200)"; done
+            echo "  full log: $log"; return 1; }
+        echo "OK: ios: every product compiles; its tests did not run: no iOS Simulator is installed (xcodebuild -downloadPlatform iOS)"; return 0
+    fi
+    trap 'xcrun simctl shutdown '"$sim"' > /dev/null 2>&1; xcrun simctl delete '"$sim"' > /dev/null 2>&1' EXIT
+    for t in "$@"; do only+=("-only-testing:SwilChainTests/$t"); done
+    # Not in .build: macOS guards what is in Documents, on the Desktop and in Downloads, and with the tests of a checkout there the simulator waits without
+    # a word until xcodebuild gives up. Started beforehand, so that a simulator that does not start is named as the reason.
+    build="${TMPDIR:-/tmp}/swilchain-ios-$(cksum <<< "$ROOT" | cut -d' ' -f1)"
+    xcrun simctl boot "$sim" > "$log" 2>&1 && xcrun simctl bootstatus "$sim" >> "$log" 2>&1 || { echo "FAIL: ios: the simulator did not start"; tail -3 "$log"; return 1; }
+    xcodebuild test -scheme SwilChain-Package -destination "platform=iOS Simulator,id=$sim" -derivedDataPath "$build" \
+        SWIFT_TREAT_WARNINGS_AS_ERRORS=YES ${only[@]+"${only[@]}"} > "$log" 2>&1
+    report "$log" $? "iPhone simulator, iOS $version"
 }
 
 check_require() {
@@ -297,9 +327,9 @@ check_all() {
     fi
     rev=$(git rev-parse --short HEAD); [ -z "$(git status --porcelain)" ] || rev+=" + uncommitted changes"
     check_toolchain
-    # These three have their own build folders, so they run beside the tests: in a process group of their own, which ctrl-c ends too.
+    # These have their own build folders, so they run beside the tests: in a process group of their own, which ctrl-c ends too.
     set -m
-    { bad=0; step check_smoke || bad=1; step check_docc || bad=1; step check_api || bad=1; exit $bad; } < /dev/null > "$others" 2>&1 & pid=$!
+    { bad=0; step check_smoke || bad=1; step check_docc || bad=1; step check_api || bad=1; step check_ios || bad=1; exit $bad; } < /dev/null > "$others" 2>&1 & pid=$!
     set +m
     trap 'kill -- -$pid 2> /dev/null; exit 130' INT TERM
     if step check_test; then
@@ -324,6 +354,7 @@ case $cmd in
     all) check_all "$@" ;;
     toolchain) check_toolchain ;;
     test) check_test "$@" ;;
+    ios) check_ios "$@" ;;
     require) check_require "$@" ;;
     docc) check_docc "$@" ;;
     api) check_api "$@" ;;

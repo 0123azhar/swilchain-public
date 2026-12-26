@@ -110,6 +110,7 @@ enum FrameworkRules {
 }
 
 final class FrameworkRulesTests: XCTestCase {
+    #if os(macOS)  // the package's own files are on the Mac that builds it, not on an iPhone
     static let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
     func testPackageGivesFrameworkTargetsOnlyTheirAllowedDependencies() throws {
@@ -134,6 +135,7 @@ final class FrameworkRulesTests: XCTestCase {
         }
         XCTAssertEqual(violations, [])
     }
+    #endif
 
     // The checker itself, on inputs with known answers, so the guard is trusted before any framework target exists.
     func testCheckerCatchesEachRule() {

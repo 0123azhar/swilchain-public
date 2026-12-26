@@ -1,4 +1,5 @@
 // AgentTerm and Pty: the working folder, output limits, cancellation before and during a command, stop and concurrent reads.
+#if os(macOS)  // these start programs or use the file tools, which iOS does not have
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainTools
 import XCTest
@@ -151,3 +152,4 @@ final class TermProcessTests: Base {
         XCTAssertEqual(lines.v.filter { $0.hasPrefix("🖥 exit") }.count, 1, "\(lines.v)")
     }
 }
+#endif

@@ -19,7 +19,7 @@ let frameworkTargets: [Target] = [
 
 let package = Package(
     name: "SwilChain",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: frameworkTargets.map { .library(name: $0.name, targets: [$0.name]) },
     targets: frameworkTargets + [
         .target(name: "Examples", dependencies: ["SwilChainCore", "SwilChainAgents", "SwilChainStore", "SwilChainRAG", "SwilChainMemory",

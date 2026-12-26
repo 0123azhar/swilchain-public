@@ -24,6 +24,7 @@ public struct MCPServer: AgentComponent {
 
     /// A server that speaks MCP on stdio, started as `command` (found through `PATH` by `/usr/bin/env`) with `arguments`.
     /// `environment` is added to this process's environment.
+    @available(iOS, unavailable, message: "iOS lets no app start a server program. Give the server's url instead.")
     public init(_ name: String, command: String, arguments: [String] = [], environment: [String: String]? = nil, prefix: String = "",
                 only: Set<String>? = nil, timeout: Double = 120) {
         self.init(MCPClient(name, client: "swilchain") { ("/usr/bin/env", [command] + arguments, environment) },

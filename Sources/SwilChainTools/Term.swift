@@ -1,5 +1,6 @@
 // An xterm-style screen model (TermScreen) and a pseudo-terminal child process (Pty). AgentTerm runs agent commands on them;
 // a host app can draw TermScreen and send keys to Pty.
+#if os(macOS)  // git, grep, a terminal and the sandbox are programs, and iOS lets no app start one
 @_spi(Internal) import SwilChainCore
 import Foundation
 import os
@@ -579,3 +580,4 @@ private final class ScreenBuffer {
     /// Hang up: the child gets SIGHUP (SIGKILL after a second) and `onExit` no longer matters to the caller.
     @_spi(Internal) public func close() { state.withLock { $0.closed = true } }
 }
+#endif

@@ -1,5 +1,6 @@
 // Cancelling the task that awaits a backend's turn: the CLI is ended, a turn that waits for its queue does not start, a retry wait and a
 // simulated run stop, and nothing is remembered.
+#if os(macOS)  // these start programs or use the file tools, which iOS does not have
 @_spi(Internal) import SwilChainCore
 @_spi(Internal) import SwilChainBackends
 @_spi(Internal) import SwilChainAgents
@@ -170,3 +171,4 @@ final class BackendCancellationTests: Base {
         XCTAssertLessThan(took, 1)
     }
 }
+#endif

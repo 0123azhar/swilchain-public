@@ -1,3 +1,4 @@
+#if os(macOS)  // these start programs or use the file tools, which iOS does not have
 @_spi(Internal) import SwilChainCore
 @testable @_spi(Internal) import SwilChainTools
 import XCTest
@@ -319,3 +320,4 @@ final class OutlineTests: Base {
         XCTAssertEqual(try outline("e.swift", "struct 🏠 { let 🚪 = 1 }").last, "1 struct 🏠")
     }
 }
+#endif

@@ -240,6 +240,7 @@ final class MCPServerNameTests: Base {
         XCTAssertEqual(StreamSummary.line(codex("studio", "file_read", path), hostServer: "tools"), "🔧 studio.file_read a.txt")
     }
 
+    #if os(macOS)  // it starts a program
     func testCLIStreamPassesTheHostServerToItsActivityLines() throws {
         let lines = [claude("mcp__tools__file_read", ["path": "a.txt"]), codex("tools", "file_read", ["path": "b.txt"]),
                      codex("studio-docs", "studio_status", ["query": "q"])]
@@ -258,4 +259,5 @@ final class MCPServerNameTests: Base {
             XCTAssertEqual(seen.v, ["▶︎ started sh"] + expected + ["🔧 studio-docs.studio_status q"])
         }
     }
+    #endif
 }

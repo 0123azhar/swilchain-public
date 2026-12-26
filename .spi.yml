@@ -1,0 +1,18 @@
+# The Swift Package Index (swiftpackageindex.com) builds the documentation of these libraries and shows it, once the package is listed there.
+version: 1
+builder:
+  configs:
+    - documentation_targets:
+        - SwilChainA2A
+        - SwilChainAgents
+        - SwilChainBackends
+        - SwilChainCore
+        - SwilChainEmbed
+        - SwilChainFoundationModels
+        - SwilChainHTTP
+        - SwilChainMCP
+        - SwilChainMemory
+        - SwilChainRAG
+        - SwilChainStore
+        - SwilChainTools
+        - SwilChainTrace

@@ -1,5 +1,21 @@
 # SwilChain changelog
 
+## Unreleased
+
+For iPhone and iPad apps, too.
+
+### Added
+
+- iOS 17 and later. All thirteen products build for iPhone and iPad, and their tests pass on an iPhone simulator. What starts other programs stays on
+  the Mac, because iOS lets no app do that: in SwilChainTools the file, terminal and sandbox tools, in SwilChainMCP the servers that are started as a
+  program (servers over HTTP work everywhere), in SwilChainBackends the way to reach a command line. `FoundationModelsLLM` needs iOS 26.
+- `scripts/check.sh ios` runs the tests on an iPhone simulator that it makes and deletes again. `check.sh all` includes it.
+- `.spi.yml` lets the Swift Package Index build and show the documentation of all thirteen libraries, once the package is listed there.
+
+### Changed
+
+- `Blackboard` computes the hash of a file by itself where there is no Git. It is the hash that Git gives, so notes from a Mac stay valid.
+
 ## 0.4.8
 
 A tool server ends with the client that started it.

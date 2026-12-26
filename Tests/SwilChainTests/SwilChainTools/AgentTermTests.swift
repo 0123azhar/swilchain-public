@@ -1,4 +1,5 @@
 // AgentTerm actor answers with the same texts as the tools.
+#if os(macOS)  // these start programs or use the file tools, which iOS does not have
 @_spi(Internal) import SwilChainStore
 @_spi(Internal) import SwilChainBackends
 @_spi(Internal) import SwilChainTools
@@ -23,3 +24,4 @@ final class AgentTermTests: Base {
         XCTAssertEqual(tool, "OK: exit 0\nhi")
     }
 }
+#endif
